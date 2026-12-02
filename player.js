@@ -607,7 +607,7 @@
   }
   function drawTile(i, al, sc, mode, color) {
     const x = L.X[i] + eng.dx[i], y = L.Y[i] + eng.dy[i];
-    const h = 0.5 - 0.035;
+    const h = 0.5 - 0.055;
     const ai = L.aIn[i] * D2R, ao = L.aOut[i] * D2R;
     const hasIn = i > 0, hasOut = i < L.n - 1;
     const px = hasIn ? Math.cos(ai) * h : -Math.cos(ao) * h, py = hasIn ? Math.sin(ai) * h : -Math.sin(ao) * h;
@@ -628,15 +628,18 @@
       ctx.restore(); return;
     }
     const style = L.tstyle[i];
-    if (style !== "Minimal") { ctx.lineWidth = 1.15; ctx.strokeStyle = "rgba(0,0,0,.5)"; ctx.stroke(); }
+    ctx.lineJoin = "round"; ctx.lineCap = "butt";
+    // 타일끼리 구분되도록: 어두운 테두리 -> 본체 -> 안쪽 하이라이트
+    if (style !== "Minimal") { ctx.lineWidth = 1.0; ctx.strokeStyle = "rgba(0,0,0,.65)"; ctx.stroke(); }
     if (style === "Basic" || style === "Minimal") {
-      ctx.lineWidth = 0.8; ctx.strokeStyle = css(color); ctx.stroke();
+      ctx.lineWidth = 0.84; ctx.strokeStyle = css(color); ctx.stroke();
     } else if (style === "Neon" || style === "NeonLight") {
       ctx.lineWidth = 0.9; ctx.strokeStyle = css(color); ctx.stroke();
       ctx.lineWidth = 0.7; ctx.strokeStyle = "rgba(8,4,16,.92)"; ctx.stroke();
     } else {
-      ctx.lineWidth = 0.9; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.45), 0.9); ctx.stroke();
-      ctx.lineWidth = 0.74; ctx.strokeStyle = css(color); ctx.stroke();
+      ctx.lineWidth = 0.9; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.4), 0.95); ctx.stroke();
+      ctx.lineWidth = 0.82; ctx.strokeStyle = css(color); ctx.stroke();
+      ctx.lineWidth = 0.46; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.14)); ctx.stroke();
     }
     ctx.restore();
   }
@@ -977,7 +980,7 @@
       const al = 1 - Math.exp(-dtS * 45);
       if (!shx && !shy && Math.abs(shPx) + Math.abs(shPy) < 1e-4) { shPx = shPy = 0; } else { shPx += (shx - shPx) * al; shPy += (shy - shPy) * al; shx = shPx; shy = shPy; }
     }
-    const ppt = ((H / 10) * 100 * viewScale) / Math.max(5, cam.zoom);
+    const ppt = ((H / 8) * 100 * viewScale) / Math.max(5, cam.zoom);
     drawBgImage(bgs, cam, W, H, ppt);
     ctx.translate(W / 2, H / 2);
     ctx.rotate(cam.rot * D2R);
