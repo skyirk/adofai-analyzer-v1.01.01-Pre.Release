@@ -513,7 +513,7 @@
   let ctx = mainCtx;
   const small = document.createElement("canvas"), sctx = small.getContext("2d");
   let viewScale = 1, infoArgs = null, L = null, eng = null, T = 0, playing = false, rate = 1, offsetMs = 0, hitOn = false, audio = null, audioUrl = null, lastTs = 0, lastIdx = 0;
-  let pitch = 1, lastFilter = "", ac = null, vol = 0.6;
+  let shLast = 0, shPx = 0, shPy = 0, pitch = 1, lastFilter = "", ac = null, vol = 0.6;
   const RED = "#ff4d4d", BLUE = "#4d8dff";
 
   /* ---------- 카메라 ---------- */
@@ -940,10 +940,20 @@
         const s = L.shakes[i];
         if (T > s.t + s.dur) continue;
         const p = s.dur > 0 ? clamp((T - s.t) / s.dur, 0, 1) : 1;
-        const e = s.ev, amp = ((Number(e.strength ?? 100) / 100) * (Number(e.intensity ?? 100) / 100)) * 0.35 * (bool(e.fadeOut, true) ? 1 - p : 1);
-        const ph = (T - s.t) * Number(e.frequency ?? 30);
-        shx += amp * (Math.sin(ph * 2.3) + 0.5 * Math.sin(ph * 5.1)); shy += amp * (Math.cos(ph * 1.7) + 0.5 * Math.cos(ph * 4.3));
+        const e = s.ev, el = T - s.t;
+        const sm = (x) => x * x * (3 - 2 * x);
+        const fade = bool(e.fadeOut, true) ? 1 - sm(p) : 1, attack = sm(clamp(el / 0.07, 0, 1));
+        const amp = ((Number(e.strength ?? 100) / 100) * (Number(e.intensity ?? 100) / 100)) * 0.35 * fade * attack * (cam.zoom / 100);
+        // 부드러운 값 노이즈 (낮은 주파수 + 약한 고주파) — 끊기는 사인파 합 대신 사용
+        const sn = (x, seed) => { const i = Math.floor(x), f = x - i, u = f * f * f * (f * (f * 6 - 15) + 10); return lerp(rnd(i * 1.7 + seed), rnd((i + 1) * 1.7 + seed), u) * 2 - 1; };
+        const hz = clamp(Number(e.frequency ?? 30), 1, 60) * 0.3, x = el * hz + i * 3.1;
+        shx += amp * (0.8 * sn(x, 11.3) + 0.2 * sn(x * 2.3, 5.7)); shy += amp * (0.8 * sn(x + 17.9, 23.1) + 0.2 * sn(x * 2.3 + 9.4, 41.2));
       }
+    }
+    {
+      const nowMs = performance.now(), dtS = clamp((nowMs - (shLast || nowMs)) / 1000, 0, 0.1); shLast = nowMs;
+      const al = 1 - Math.exp(-dtS * 45);
+      if (!shx && !shy && Math.abs(shPx) + Math.abs(shPy) < 1e-4) { shPx = shPy = 0; } else { shPx += (shx - shPx) * al; shPy += (shy - shPy) * al; shx = shPx; shy = shPy; }
     }
     const ppt = ((H / 10) * 100 * viewScale) / Math.max(5, cam.zoom);
     drawBgImage(bgs, cam, W, H, ppt);
