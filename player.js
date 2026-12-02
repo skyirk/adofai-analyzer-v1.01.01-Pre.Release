@@ -60,8 +60,20 @@
   const PATH = { R: 0, p: 15, J: 30, E: 45, T: 60, o: 75, U: 90, q: 105, G: 120, Q: 135, H: 150, W: 165, L: 180, x: 195, N: 210, Z: 225, F: 240, V: 255, D: 270, Y: 285, B: 300, C: 315, M: 330, A: 345, "!": 999 };
   function parseAdofai(text) {
     text = text.replace(/^﻿/, "");
-    try { return JSON.parse(text); } catch (e) { /* 뒤쪽 쉼표 허용 */ }
-    return JSON.parse(text.replace(/,(\s*[}\]])/g, "$1"));
+    try { return JSON.parse(text); } catch (e) { /* 뒤쪽 쉼표·문자열 속 줄바꿈 허용 */ }
+    // 문자열 안의 날 제어문자(줄바꿈 등)를 이스케이프 (SetText 등에 들어 있는 경우가 있음)
+    let o = "", inStr = false, esc = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i], c = ch.charCodeAt(0);
+      if (inStr) {
+        if (esc) { esc = false; o += ch; }
+        else if (ch === "\\") { esc = true; o += ch; }
+        else if (ch === '"') { inStr = false; o += ch; }
+        else if (c < 32) o += c === 10 ? "\\n" : c === 13 ? "\\r" : c === 9 ? "\\t" : "\\u" + c.toString(16).padStart(4, "0");
+        else o += ch;
+      } else { if (ch === '"') inStr = true; o += ch; }
+    }
+    return JSON.parse(o.replace(/,(\s*[}\]])/g, "$1"));
   }
   function getAngles(m) {
     if (Array.isArray(m.angleData)) return m.angleData.map(Number);
@@ -616,6 +628,7 @@
       ctx.restore(); return;
     }
     const style = L.tstyle[i];
+    if (style !== "Minimal") { ctx.lineWidth = 1.15; ctx.strokeStyle = "rgba(0,0,0,.5)"; ctx.stroke(); }
     if (style === "Basic" || style === "Minimal") {
       ctx.lineWidth = 0.8; ctx.strokeStyle = css(color); ctx.stroke();
     } else if (style === "Neon" || style === "NeonLight") {
@@ -778,7 +791,7 @@
     } else if (d.text) {
       const kk = 0.008;
       ctx.scale(sx * kk, -sy * kk); ctx.font = "100px 'Noto Sans KR', 'Times New Roman', serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = css(d.color);
-      ctx.fillText(eng.dtext[di], 0, 0);
+      ctx.fillText(String(eng.dtext[di]).replace(/<\/?(color|size|b|i|material|quad)[^>]*>/gi, ""), 0, 0);
     } else {
       let img = assetImg(d.img);
       if (img) {
@@ -882,7 +895,15 @@
       const pat = ctx.createPattern(pcv, "repeat");
       ctx.save(); ctx.translate(W / 2 - (W / 2) / tx + ((sx * 0.01 * W) % W), H / 2 - (H / 2) / ty - ((sy * 0.01 * H) % H)); ctx.scale(1 / tx, 1 / ty); ctx.fillStyle = pat; ctx.fillRect(-W * 4, -H * 4, W * 9, H * 9); ctx.restore();
     }
-    if (mirror) { grab(); ctx.clearRect(0, 0, W, H); ctx.drawImage(pcv, 0, 0); ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1); ctx.drawImage(pcv, 0, 0, W / 2, H, 0, 0, W / 2, H); ctx.restore(); }
+    if (mirror) { // 거울의 방: 화면을 N×N으로 분할, 칸마다 전체 화면을 축소해서 좌우/상하 번갈아 뒤집어 표시
+      grab(); ctx.clearRect(0, 0, W, H);
+      const N = 3, cw = W / N, ch = H / N;
+      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+        const fx = (i - 1) % 2 !== 0, fy = (j - 1) % 2 !== 0; // 가운데 칸이 원본, 이웃은 반전
+        ctx.save(); ctx.translate(i * cw + (fx ? cw : 0), j * ch + (fy ? ch : 0)); ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
+        ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip(); ctx.drawImage(pcv, 0, 0, W, H, 0, 0, cw, ch); ctx.restore();
+      }
+    }
 
     const wave = (v, amp, freq, spd) => {
       grab(); ctx.clearRect(0, 0, W, H);
@@ -890,15 +911,16 @@
       for (let y = 0; y < H; y += step) ctx.drawImage(pcv, 0, y, W, step, Math.sin(y / H * freq + t * spd) * amp * v * W, y, W, step);
     };
     const aberr = (v) => {
-      grab(); const d = Math.max(1, v * W * 0.012);
+      grab(); const d = clamp(v * W * 0.004, 0.6, W * 0.008);
       const ch = (col, dx) => { qc.setTransform(1, 0, 0, 1, 0, 0); qc.globalCompositeOperation = "source-over"; qc.clearRect(0, 0, W, H); qc.drawImage(pcv, 0, 0); qc.globalCompositeOperation = "multiply"; qc.fillStyle = col; qc.fillRect(0, 0, W, H); ctx.drawImage(qcv, dx, 0); };
       ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = "lighter";
       ch("#ff0000", -d); ch("#00ff00", 0); ch("#0000ff", d);
       ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 0.6; ctx.drawImage(pcv, 0, 0); ctx.globalAlpha = 1; // 원본을 겹쳐 중심은 또렷하게
     };
     const noise = (v) => {
       if (!noiseCv) { noiseCv = document.createElement("canvas"); noiseCv.width = noiseCv.height = 256; const nc = noiseCv.getContext("2d"), id = nc.createImageData(256, 256); for (let i = 0; i < id.data.length; i += 4) { const g = Math.random() * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = g; id.data[i + 3] = 255; } nc.putImageData(id, 0, 0); }
-      ctx.save(); ctx.globalAlpha = clamp(v * 0.35, 0, 0.6); ctx.globalCompositeOperation = "overlay";
+      ctx.save(); ctx.globalAlpha = clamp(v * 0.18, 0, 0.3); ctx.globalCompositeOperation = "overlay";
       const pat = ctx.createPattern(noiseCv, "repeat"); ctx.translate(Math.random() * 256, Math.random() * 256); ctx.fillStyle = pat; ctx.fillRect(-256, -256, W + 512, H + 512); ctx.restore();
     };
     const scan = (v) => { ctx.save(); ctx.globalAlpha = clamp(v * 0.28, 0, 0.5); ctx.fillStyle = "#000"; const st = Math.max(2, Math.round(H / 220)); for (let y = 0; y < H; y += st * 2) ctx.fillRect(0, y, W, st); ctx.restore(); };
@@ -910,8 +932,8 @@
       else if (k === "pixel") { const f = 3 + v * 14; qc.setTransform(1, 0, 0, 1, 0, 0); qc.clearRect(0, 0, W, H); qc.imageSmoothingEnabled = true; grab(); qc.drawImage(pcv, 0, 0, W / f, H / f); ctx.clearRect(0, 0, W, H); ctx.imageSmoothingEnabled = false; ctx.drawImage(qcv, 0, 0, W / f, H / f, 0, 0, W, H); ctx.imageSmoothingEnabled = true; }
       else if (k === "vhs") { wave(v, 0.004, 40, 9); aberr(v * 0.5); noise(v * 0.8); scan(v); }
       else if (k === "glitch") {
-        grab(); const seed = Math.floor(t * 14);
-        for (let i = 0; i < 6; i++) { const y = Math.floor(rnd(seed * 7 + i) * H), h = Math.floor((0.02 + rnd(seed * 13 + i) * 0.08) * H), dx = (rnd(seed * 3 + i) - 0.5) * 0.18 * W * v; ctx.clearRect(0, y, W, h); ctx.drawImage(pcv, 0, y, W, h, dx, y, W, h); }
+        grab(); const seed = Math.floor(t * 10), burst = rnd(seed * 5.3 + 1) < 0.45 ? 1 : 0, fr = (t * 10) % 1, env = burst * Math.sin(Math.PI * fr);
+        if (env > 0.02) for (let i = 0; i < 4; i++) { const y = Math.floor(rnd(seed * 7 + i) * H), h = Math.floor((0.015 + rnd(seed * 13 + i) * 0.05) * H), dx = (rnd(seed * 3 + i) - 0.5) * 0.07 * W * v * env; ctx.drawImage(pcv, 0, y, W, h, dx, y, W, h); }
       } else if (k === "barsH" || k === "barsV") {
         const size = clamp(Number(pr.filter_Size ?? 25), 0, 100) / 100 * v * 0.5; ctx.fillStyle = "#000";
         if (k === "barsH") { ctx.fillRect(0, 0, W, H * size); ctx.fillRect(0, H * (1 - size), W, H * size); } else { ctx.fillRect(0, 0, W * size, H); ctx.fillRect(W * (1 - size), 0, W * size, H); }
@@ -1091,14 +1113,14 @@
     T = -L.pre; eng.seek(T); lastIdx = 0; playing = false; el.play.textContent = "재생";
     el.empty.classList.add("hidden");
     ["c-zoom", "c-play", "c-seek", "c-rate", "c-hit", "c-vol", "c-off", "c-info", "c-fs"].forEach((id) => ($("#" + id).disabled = false));
-    const title = [L.S.artist, L.S.song].filter(Boolean).join(" - ") || name;
+    const title = [L.S.artist, L.S.song].filter(Boolean).join(" - ").replace(/<\/?(color|size|b|i|material|quad)[^>]*>/gi, "") || name;
     el.title.textContent = title; document.title = title + " · 맵 테스트";
     infoArgs = [L, obj, name]; renderInfo(L, obj, name);
     say(`불러왔습니다 · 타일 ${L.n.toLocaleString()}개.` + (audio ? " 음악도 불러왔습니다." : " 음악 파일을 같이 불러오면 소리가 재생됩니다."));
   }
   function renderInfo(Lv, obj, name) {
     const I = Lv.info, S = Lv.S, esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-    const rows = [["곡", S.song], ["아티스트", S.artist], ["제작자", S.author], ["파일", name], ["타일 수", I.tiles.toLocaleString()],
+    const rows = [["곡", String(S.song ?? "").replace(/<[^>]*>/g, "")], ["아티스트", String(S.artist ?? "").replace(/<[^>]*>/g, "")], ["제작자", S.author], ["파일", name], ["타일 수", I.tiles.toLocaleString()],
       ["BPM", I.bpmMin === I.bpmMax ? I.bpmMin.toFixed(1) : `${I.bpmMin.toFixed(1)} ~ ${I.bpmMax.toFixed(1)}`], ["길이", fmt(I.duration)], ["오프셋", (Number(S.offset) || 0) + " ms"], ["피치", (Number(S.pitch) || 100) + "%"]];
     let h = rows.filter((r) => r[1] !== undefined && r[1] !== "").map((r) => `<div class="irow"><span>${esc(r[0])}</span><b>${esc(r[1])}</b></div>`).join("");
     const list = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<code>${esc(k)}<i>${v}</i></code>`).join("");
