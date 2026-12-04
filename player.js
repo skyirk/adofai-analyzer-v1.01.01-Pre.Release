@@ -82,7 +82,7 @@
   }
 
   /* ---------- 지원 이벤트 ---------- */
-  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors"]);
+  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle"]);
   const HARMLESS = new Set(["EditorComment", "Bookmark", "SetHitsound", "Checkpoint", "SetFrameRate", "SetFloorIcon", "ScaleMargin", "Hide", "PlaySound"]);
   // 필터 이름 -> 효과 종류 (기본 SetFilter 와 SetFilterAdvanced 의 CameraFilterPack_* 공통)
   const FX_BASIC = { Grayscale: "gray", Sepia: "sepia", Invert: "invert", Blur: "blur", GaussianBlur: "blur", BlurFocus: "blur", Waves: "wave", LightWater: "wave", Aberration: "aberr", Static: "noise", Grain: "noise", Compression: "pixel", Contrast: "contrast", Sharpen: "contrast", VHS: "vhs", NightVision: "night", Neon: "neon", Funk: "funk", Glitch: "glitch", Pixelate: "pixel", Mosaic: "pixel" };
@@ -220,7 +220,7 @@
     }
 
     // 동적 이벤트
-    const timed = [], cams = [], flashes = [], shakes = [], filtEv = [], bloomEv = [], bgEv = [];
+    const timed = [], cams = [], flashes = [], shakes = [], filtEv = [], bloomEv = [], bgEv = [], partEv = [];
     const typeCount = {}, unsupportedFilters = new Set();
     const byT = (a, b) => a.t - b.t;
     for (const ev of actions) typeCount[ev.eventType] = (typeCount[ev.eventType] || 0) + 1;
@@ -260,10 +260,11 @@
         case "SetFilter": filtEv.push({ t, ev }); break;
         case "Bloom": bloomEv.push({ t, ev }); break;
         case "CustomBackground": bgEv.push({ t, ev }); break;
+        case "SetParticle": partEv.push({ t, ev }); break;
         default: break;
       }
     }
-    [timed, cams, flashes, shakes, filtEv, bloomEv, bgEv].forEach((l) => l.sort(byT));
+    [timed, cams, flashes, shakes, filtEv, bloomEv, bgEv, partEv].forEach((l) => l.sort(byT));
 
     // 카메라 상태 (이벤트마다 도착 상태)
     const initCam = { rel: S.relativeTo || "Player", pos: Array.isArray(S.position) ? [Number(S.position[0]) || 0, Number(S.position[1]) || 0] : [0, 0], rot: Number(S.rotation) || 0, zoom: Number(S.zoom) || 100, tile: 0 };
@@ -390,12 +391,28 @@
       if (SUPPORTED.has(k)) supported[k] = typeCount[k];
       else if (!HARMLESS.has(k)) unsupported[k] = typeCount[k];
     }
+    // 파티클 이미터(AddParticle) — 근사 구현
+    const emitters = [];
+    for (const d of (Array.isArray(m.decorations) ? m.decorations : []).concat(actions)) {
+      if (d.eventType !== "AddParticle") continue;
+      const pr2 = (v, dd) => (Array.isArray(v) ? [Number(v[0]), Number(v[1])] : dd);
+      const col = (d.color && d.color.color1) ? hex(d.color.color1, hex("ffffff")) : hex("ffffff");
+      const gr = d.colorOverLifetime && d.colorOverLifetime.gradient1 && Array.isArray(d.colorOverLifetime.gradient1.alphaKeys) ? d.colorOverLifetime.gradient1.alphaKeys.map((k) => ({ t: Number(k.time), a: Number(k.alpha) })).sort((a, b) => a.t - b.t) : null;
+      const vel = Array.isArray(d.velocity) && Array.isArray(d.velocity[0]) ? d.velocity : [[0, 0], [0, 0]];
+      emitters.push({
+        tags: String(d.tag || "").split(/\s+/).filter(Boolean), img: d.decorationImage || "", col, grad: gr,
+        life: pr2(d.particleLifetime, [1, 1]), size: pr2(d.particleSize, [100, 100]), scale: pr2(d.scale, [100, 100]),
+        rate: pr2(d.emissionRate, [10, 10]), speed: Number(d.simulationSpeed ?? 100) / 100, vel, pos: pr2(d.position, [0, 0]),
+        rel: d.relativeTo || "Camera", depth: Number(d.depth ?? 0), lockScale: bool(d.lockScale), lockRot: bool(d.lockRotation), floor: d.floor | 0,
+        max: Number(d.maxParticles) || 1000, auto: bool(d.autoPlay), id: emitters.length + 1,
+      });
+    }
     const decoCount = 0;
 
     const out = {
       S, n, X, Y, SHX, SHY, eff, mid, aIn, aOut, T, bpmAt, cw, delta, waitT, rotT, byFloor,
       col1, col2, colMode, tstyle, base, timed, cams, initCam, flashes, shakes,
-      fxSegs, tileSegs, scrollSegs, mirrorSegs, filtEv, filtStates, bloomEv, bloomStates, bgEv, bgStates, bgBase, decos, decBack, decFront, hasDepthEv, maskShapes, animBase, animEv, pScale, rScale,
+      emitters, partEv, fxSegs, tileSegs, scrollSegs, mirrorSegs, filtEv, filtStates, bloomEv, bloomStates, bgEv, bgStates, bgBase, decos, decBack, decFront, hasDepthEv, maskShapes, animBase, animEv, pScale, rScale,
       pre: (Number(S.countdownTicks ?? 4) || 0) * (60 / (Number(S.bpm) > 0 ? Number(S.bpm) : bpmAt[0])),
       end: T[n - 1] + 2 * (60 / bpmAt[n - 1]),
       info: { images: [...new Set(decos.map((d) => d.img).concat(bgBase.img, bgStates.map((b) => b.img)).filter(Boolean))], tiles: n, bpmMin: Math.min(...bpms), bpmMax: Math.max(...bpms), supported, unsupported, decoCount, unsupportedFilters: [...unsupportedFilters], duration: T[n - 1] },
@@ -607,7 +624,7 @@
   }
   function drawTile(i, al, sc, mode, color) {
     const x = L.X[i] + eng.dx[i], y = L.Y[i] + eng.dy[i];
-    const h = 0.5 - 0.055;
+    const h = 0.5 - 0.018;
     const ai = L.aIn[i] * D2R, ao = L.aOut[i] * D2R;
     const hasIn = i > 0, hasOut = i < L.n - 1;
     const px = hasIn ? Math.cos(ai) * h : -Math.cos(ao) * h, py = hasIn ? Math.sin(ai) * h : -Math.sin(ao) * h;
@@ -628,18 +645,20 @@
       ctx.restore(); return;
     }
     const style = L.tstyle[i];
-    ctx.lineJoin = "round"; ctx.lineCap = "butt";
+    // 꺾임 모양: 안쪽 각이 90° 이상이면 각지게, 그보다 뾰족하면 둥글게
+    { let d = Math.abs(((L.aIn[i] - L.aOut[i]) % 360 + 540) % 360 - 180); // 두 팔 사이 각(0~180)
+      d = hasIn && hasOut ? d : 180; ctx.lineJoin = d >= 89.5 ? "miter" : "round"; ctx.miterLimit = 4; ctx.lineCap = "butt"; }
     // 타일끼리 구분되도록: 어두운 테두리 -> 본체 -> 안쪽 하이라이트
-    if (style !== "Minimal") { ctx.lineWidth = 1.0; ctx.strokeStyle = "rgba(0,0,0,.65)"; ctx.stroke(); }
+    if (style !== "Minimal") { ctx.lineWidth = 0.7; ctx.strokeStyle = "rgba(0,0,0,.65)"; ctx.stroke(); }
     if (style === "Basic" || style === "Minimal") {
-      ctx.lineWidth = 0.84; ctx.strokeStyle = css(color); ctx.stroke();
+      ctx.lineWidth = 0.6; ctx.strokeStyle = css(color); ctx.stroke();
     } else if (style === "Neon" || style === "NeonLight") {
       ctx.lineWidth = 0.9; ctx.strokeStyle = css(color); ctx.stroke();
       ctx.lineWidth = 0.7; ctx.strokeStyle = "rgba(8,4,16,.92)"; ctx.stroke();
     } else {
-      ctx.lineWidth = 0.9; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.4), 0.95); ctx.stroke();
-      ctx.lineWidth = 0.82; ctx.strokeStyle = css(color); ctx.stroke();
-      ctx.lineWidth = 0.46; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.14)); ctx.stroke();
+      ctx.lineWidth = 0.66; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.4), 0.95); ctx.stroke();
+      ctx.lineWidth = 0.6; ctx.strokeStyle = css(color); ctx.stroke();
+      ctx.lineWidth = 0.34; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.14)); ctx.stroke();
     }
     ctx.restore();
   }
@@ -898,13 +917,18 @@
       const pat = ctx.createPattern(pcv, "repeat");
       ctx.save(); ctx.translate(W / 2 - (W / 2) / tx + ((sx * 0.01 * W) % W), H / 2 - (H / 2) / ty - ((sy * 0.01 * H) % H)); ctx.scale(1 / tx, 1 / ty); ctx.fillStyle = pat; ctx.fillRect(-W * 4, -H * 4, W * 9, H * 9); ctx.restore();
     }
-    if (mirror) { // 거울의 방: 화면을 N×N으로 분할, 칸마다 전체 화면을 축소해서 좌우/상하 번갈아 뒤집어 표시
+    if (mirror) { // 거울의 방: 월드 기준 고정 크기 칸으로 화면을 채우고 칸마다 번갈아 뒤집는다 -> 줌에 따라 복제 간격이 달라짐
       grab(); ctx.clearRect(0, 0, W, H);
-      const N = 3, cw = W / N, ch = H / N;
-      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-        const fx = (i - 1) % 2 !== 0, fy = (j - 1) % 2 !== 0; // 가운데 칸이 원본, 이웃은 반전
-        ctx.save(); ctx.translate(i * cw + (fx ? cw : 0), j * ch + (fy ? ch : 0)); ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
-        ctx.beginPath(); ctx.rect(0, 0, cw, ch); ctx.clip(); ctx.drawImage(pcv, 0, 0, W, H, 0, 0, cw, ch); ctx.restore();
+      const zc = Math.max(5, camAt(t).zoom), ppt0 = ((H / 7) * 100 * viewScale) / zc;
+      const ch = clamp(4.67 * ppt0, H / 12, H), cw = ch * W / H;
+      const sx0 = W / 2 - cw / 2, sy0 = H / 2 - ch / 2;
+      const ni = Math.min(12, Math.ceil((W / 2 - cw / 2) / cw) + 1), nj = Math.min(12, Math.ceil((H / 2 - ch / 2) / ch) + 1);
+      for (let i = -ni; i <= ni; i++) for (let j = -nj; j <= nj; j++) {
+        const fx = Math.abs(i) % 2 === 1, fy = Math.abs(j) % 2 === 1;
+        const ox = sx0 + i * cw, oy = sy0 + j * ch;
+        if (ox > W || oy > H || ox + cw < 0 || oy + ch < 0) continue;
+        ctx.save(); ctx.translate(ox + (fx ? cw : 0), oy + (fy ? ch : 0)); ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
+        ctx.drawImage(pcv, sx0, sy0, cw, ch, 0, 0, cw, ch); ctx.restore();
       }
     }
 
@@ -944,6 +968,63 @@
     }
   }
 
+  // 파티클: 시간만으로 결정되는 방식(시크해도 같은 화면). 크기·속도 단위는 근사.
+  function drawParticles(front, cam) {
+    if (!L.emitters.length) return;
+    for (const e of L.emitters) {
+      if ((e.depth <= 0) !== front || !e.img) continue;
+      const img = assetImg(e.img); if (!img) continue;
+      // 이 이미터를 켜고 끄는 구간
+      const iv = []; let cur = e.auto ? { s: 0, end: Infinity, clear: Infinity, rate: (e.rate[0] + e.rate[1]) / 2, sp: e.speed } : null;
+      if (cur) iv.push(cur);
+      for (const p of L.partEv) {
+        if (p.t > T) break;
+        const ev = p.ev; if (!String(ev.tag || "").split(/\s+/).some((x) => e.tags.includes(x))) continue;
+        const mode = ev.targetMode || "Start";
+        if (mode === "Stop") { if (cur) cur.end = Math.min(cur.end, p.t); cur = null; }
+        else if (mode === "Clear") { for (const q of iv) { q.end = Math.min(q.end, p.t); q.clear = Math.min(q.clear, p.t); } cur = null; }
+        else {
+          if (cur) cur.end = Math.min(cur.end, p.t);
+          cur = { s: p.t, end: Infinity, clear: Infinity, rate: Number(ev.emissionRate ?? (e.rate[0] + e.rate[1]) / 2), sp: Number(ev.simulationSpeed ?? e.speed * 100) / 100 };
+          iv.push(cur);
+        }
+      }
+      if (!iv.length) continue;
+      const kz = e.lockScale ? cam.zoom / 100 : 1;
+      ctx.save();
+      if (e.rel === "Camera" || e.rel === "CameraAspect") { ctx.translate(cam.x, cam.y); ctx.rotate(cam.rot * D2R); }
+      else if (e.rel === "Global") ctx.translate(e.pos[0], e.pos[1]);
+      else ctx.translate(L.X[e.floor] + e.pos[0], L.Y[e.floor] + e.pos[1]);
+      if (e.rel === "Camera" || e.rel === "CameraAspect") ctx.translate(e.pos[0] * kz, e.pos[1] * kz);
+      if (e.lockRot && !(e.rel === "Camera" || e.rel === "CameraAspect")) ctx.rotate(cam.rot * D2R);
+      let im = img; if (e.col.r < 250 || e.col.g < 250 || e.col.b < 250) im = tinted(img, e.img, e.col);
+      let drawn = 0;
+      for (const q of iv) {
+        const sp = Math.max(0.01, q.sp), rate = Math.max(0.01, q.rate) * sp, lifeMaxReal = e.life[1] / sp;
+        const tEnd = Math.min(T, q.end), k0 = Math.max(0, Math.floor((T - lifeMaxReal - q.s) * rate)), k1 = Math.floor((tEnd - q.s) * rate);
+        for (let k = k0; k <= k1 && drawn < Math.min(e.max, 500); k++) {
+          const tb = q.s + k / rate; if (tb > tEnd || tb > q.clear) break;
+          const sd = k * 17.31 + e.id * 91.7 + q.s;
+          const life = lerp(e.life[0], e.life[1], rnd(sd + 1)), age = (T - tb) * sp;
+          if (age < 0 || age > life) continue;
+          if (T > q.clear) continue;
+          const u = age / life;
+          let al = 1;
+          if (e.grad && e.grad.length) { const g = e.grad; al = g[g.length - 1].a; for (let j = 0; j < g.length - 1; j++) if (u >= g[j].t && u <= g[j + 1].t) { al = lerp(g[j].a, g[j + 1].a, (u - g[j].t) / Math.max(1e-6, g[j + 1].t - g[j].t)); break; } if (u < g[0].t) al = g[0].a; }
+          al *= e.col.a; if (al <= 0.005) continue;
+          const vx = lerp(e.vel[0][0], e.vel[1][0], rnd(sd + 2)), vy = lerp(e.vel[0][1], e.vel[1][1], rnd(sd + 3));
+          const px = (rnd(sd + 4) - 0.5) * (e.scale[0] / 100) + vx * age, py = (rnd(sd + 5) - 0.5) * (e.scale[1] / 100) + vy * age;
+          const sw = lerp(e.size[0], e.size[1], rnd(sd + 6)) / 100, sh = sw * (e.size[1] === e.size[0] ? 1 : 1);
+          ctx.globalAlpha = clamp(al, 0, 1);
+          ctx.save(); ctx.translate(px * kz, py * kz); ctx.scale(kz, -kz);
+          const w = Math.min(img.width / 100 * sw / 10, 400), h = Math.min(img.height / 100 * sh / 10, 400);
+          ctx.drawImage(im, -w / 2, -h / 2, w, h); ctx.restore(); drawn++;
+        }
+      }
+      ctx.restore(); ctx.globalAlpha = 1;
+    }
+  }
+
   function render() {
     resize();
     const W = cv.width, H = cv.height;
@@ -980,7 +1061,7 @@
       const al = 1 - Math.exp(-dtS * 45);
       if (!shx && !shy && Math.abs(shPx) + Math.abs(shPy) < 1e-4) { shPx = shPy = 0; } else { shPx += (shx - shPx) * al; shPy += (shy - shPy) * al; shx = shPx; shy = shPy; }
     }
-    const ppt = ((H / 8) * 100 * viewScale) / Math.max(5, cam.zoom);
+    const ppt = ((H / 7) * 100 * viewScale) / Math.max(5, cam.zoom);
     drawBgImage(bgs, cam, W, H, ppt);
     ctx.translate(W / 2, H / 2);
     ctx.rotate(cam.rot * D2R);
@@ -989,6 +1070,7 @@
     ctx.lineCap = "butt"; ctx.lineJoin = "miter"; ctx.miterLimit = 2.2;
 
     drawDecors(decLists()[0], cam, (0.5 * Math.hypot(W, H)) / ppt);
+    drawParticles(false, cam);
     const R = (0.5 * Math.hypot(W, H)) / ppt + 3;
     const cx = cam.x + shx, cy = cam.y + shy;
     const an = (() => { const k = lastLE(L.animEv, T, (e) => e.t); return k < 0 ? L.animBase : L.animEv[k].state; })();
@@ -1004,6 +1086,7 @@
     ctx.globalAlpha = 1;
 
     drawDecors(decLists()[1], cam, (0.5 * Math.hypot(W, H)) / ppt);
+    drawParticles(true, cam);
     // 공
     const ps = planetState(T);
     const pi = ps.i, a = ps.ang * D2R;
