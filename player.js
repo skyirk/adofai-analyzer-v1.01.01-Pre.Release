@@ -917,19 +917,16 @@
       const pat = ctx.createPattern(pcv, "repeat");
       ctx.save(); ctx.translate(W / 2 - (W / 2) / tx + ((sx * 0.01 * W) % W), H / 2 - (H / 2) / ty - ((sy * 0.01 * H) % H)); ctx.scale(1 / tx, 1 / ty); ctx.fillStyle = pat; ctx.fillRect(-W * 4, -H * 4, W * 9, H * 9); ctx.restore();
     }
-    if (mirror) { // 거울의 방: 월드 기준 고정 크기 칸으로 화면을 채우고 칸마다 번갈아 뒤집는다 -> 줌에 따라 복제 간격이 달라짐
-      grab(); ctx.clearRect(0, 0, W, H);
-      const zc = Math.max(5, camAt(t).zoom), ppt0 = ((H / 7) * 100 * viewScale) / zc;
-      const ch = clamp(4.67 * ppt0, H / 12, H), cw = ch * W / H;
-      const sx0 = W / 2 - cw / 2, sy0 = H / 2 - ch / 2;
-      const ni = Math.min(12, Math.ceil((W / 2 - cw / 2) / cw) + 1), nj = Math.min(12, Math.ceil((H / 2 - ch / 2) / ch) + 1);
-      for (let i = -ni; i <= ni; i++) for (let j = -nj; j <= nj; j++) {
-        const fx = Math.abs(i) % 2 === 1, fy = Math.abs(j) % 2 === 1;
-        const ox = sx0 + i * cw, oy = sy0 + j * ch;
-        if (ox > W || oy > H || ox + cw < 0 || oy + ch < 0) continue;
-        ctx.save(); ctx.translate(ox + (fx ? cw : 0), oy + (fy ? ch : 0)); ctx.scale(fx ? -1 : 1, fy ? -1 : 1);
-        ctx.drawImage(pcv, sx0, sy0, cw, ch, 0, 0, cw, ch); ctx.restore();
+    if (mirror) { // 거울의 방: 본 채보 뒤로 같은 채보가 점점 작아지며 겹쳐 보이는 잔상(복도 효과)
+      grab();
+      const zc = Math.max(5, camAt(t).zoom), step = 0.05 * clamp(zc / 200 + 0.4, 0.6, 2.0); // 줌이 클수록 간격이 벌어짐
+      ctx.save(); ctx.globalCompositeOperation = "screen";
+      for (let k = 5; k >= 1; k--) {
+        const sc = Math.max(0.2, 1 - k * step), al = 0.42 / (1 + k * 0.55);
+        ctx.globalAlpha = al; ctx.setTransform(sc, 0, 0, sc, W / 2 * (1 - sc), H / 2 * (1 - sc));
+        ctx.drawImage(pcv, 0, 0);
       }
+      ctx.restore();
     }
 
     const wave = (v, amp, freq, spd) => {
