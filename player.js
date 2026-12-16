@@ -82,7 +82,7 @@
   }
 
   /* ---------- 지원 이벤트 ---------- */
-  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle"]);
+  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle", "EmitParticle", "SetConditionalEvents"]);
   const HARMLESS = new Set(["EditorComment", "Bookmark", "SetHitsound", "Checkpoint", "SetFrameRate", "SetFloorIcon", "ScaleMargin", "Hide", "PlaySound"]);
   // 필터 이름 -> 효과 종류 (기본 SetFilter 와 SetFilterAdvanced 의 CameraFilterPack_* 공통)
   const FX_BASIC = { Grayscale: "gray", Sepia: "sepia", Invert: "invert", Blur: "blur", GaussianBlur: "blur", BlurFocus: "blur", Waves: "wave", LightWater: "wave", Aberration: "aberr", Static: "noise", Grain: "noise", Compression: "pixel", Contrast: "contrast", Sharpen: "contrast", VHS: "vhs", NightVision: "night", Neon: "neon", Funk: "funk", Glitch: "glitch", Pixelate: "pixel", Mosaic: "pixel" };
@@ -220,7 +220,7 @@
     }
 
     // 동적 이벤트
-    const timed = [], cams = [], flashes = [], shakes = [], filtEv = [], bloomEv = [], bgEv = [], partEv = [];
+    const timed = [], cams = [], flashes = [], shakes = [], filtEv = [], bloomEv = [], bgEv = [], partEv = [], partBurst = [];
     const typeCount = {}, unsupportedFilters = new Set();
     const byT = (a, b) => a.t - b.t;
     for (const ev of actions) typeCount[ev.eventType] = (typeCount[ev.eventType] || 0) + 1;
@@ -232,6 +232,20 @@
       const tg = typeof ev.eventTag === "string" ? ev.eventTag.trim() : "";
       if (tg && ev.eventType !== "RepeatEvents") tagged.push({ ev, tags: tg.split(/\s+/) });
       else items.push({ ev, t: evT(ev) });
+    }
+    // 판정 조건 이벤트(SetConditionalEvents): 오토 재생은 항상 퍼펙트 -> 그 타일부터 다음 설정 전까지, 타일마다 perfectTag/hitTag 이벤트 실행
+    {
+      const ces = actions.filter((a) => a.eventType === "SetConditionalEvents" && (a.floor | 0) >= 0).sort((a, b) => (a.floor | 0) - (b.floor | 0));
+      const byTag = new Map();
+      for (const tg of tagged) for (const x of tg.tags) { if (!byTag.has(x)) byTag.set(x, []); byTag.get(x).push(tg.ev); }
+      for (let ci = 0; ci < ces.length; ci++) {
+        const ce = ces[ci], f1 = Math.min(n, ci + 1 < ces.length ? ces[ci + 1].floor | 0 : n);
+        const tags = [];
+        for (const key of ["perfectTag", "hitTag", "earlyPerfectTag"]) { const v = String(ce[key] || "").trim(); if (v && v !== "NONE") tags.push(...v.split(/\s+/)); }
+        const evs = []; for (const tgn of new Set(tags)) for (const e of byTag.get(tgn) || []) evs.push(e);
+        if (!evs.length) continue;
+        for (let g = Math.max(0, ce.floor | 0); g < f1; g++) { if (items.length > 400000) break; const tg0 = T[g]; for (const e of evs) items.push({ ev: e, t: tg0 + (Number(e.angleOffset) || 0) / 180 * (60 / bpmAt[Math.min(g, n - 1)]) * 0 }); }
+      }
     }
     for (const re of actions) {
       if (re.eventType !== "RepeatEvents" || items.length > 400000) continue;
@@ -261,10 +275,11 @@
         case "Bloom": bloomEv.push({ t, ev }); break;
         case "CustomBackground": bgEv.push({ t, ev }); break;
         case "SetParticle": partEv.push({ t, ev }); break;
+        case "EmitParticle": partBurst.push({ t, ev }); break;
         default: break;
       }
     }
-    [timed, cams, flashes, shakes, filtEv, bloomEv, bgEv, partEv].forEach((l) => l.sort(byT));
+    [timed, cams, flashes, shakes, filtEv, bloomEv, bgEv, partEv, partBurst].forEach((l) => l.sort(byT));
 
     // 카메라 상태 (이벤트마다 도착 상태)
     const initCam = { rel: S.relativeTo || "Player", pos: Array.isArray(S.position) ? [Number(S.position[0]) || 0, Number(S.position[1]) || 0] : [0, 0], rot: Number(S.rotation) || 0, zoom: Number(S.zoom) || 100, tile: 0 };
@@ -290,7 +305,7 @@
       if (e.eventType !== "SetFilter" && e.eventType !== "SetFilterAdvanced") continue;
       const name = String(e.filter), adv = e.eventType === "SetFilterAdvanced";
       const on = bool(e.enabled, true);
-      const seg = { t: it.t, dur: evDur(e), ease: easeFn(e.ease), to: on ? (adv ? 1 : clamp(Number(e.intensity ?? 100), 0, 100) / 100) : 0, props: adv ? parseProps(e.filterProperties) : {}, kind: fxKindOf(name) };
+      const seg = { t: it.t, dur: evDur(e), ease: easeFn(e.ease), to: on ? (adv ? 1 : clamp(Number(e.intensity ?? 100), 0, 1000) / 100) : 0, props: adv ? parseProps(e.filterProperties) : {}, kind: fxKindOf(name) };
       (fxSegs[name] = fxSegs[name] || []).push(seg);
       if (bool(e.disableOthers)) for (const o of fxNames) if (o !== name) (fxSegs[o] = fxSegs[o] || []).push({ t: it.t, dur: 0, ease: easeFn("Linear"), to: 0, props: {}, kind: fxKindOf(o) });
     }
@@ -412,7 +427,7 @@
     const out = {
       S, n, X, Y, SHX, SHY, eff, mid, aIn, aOut, T, bpmAt, cw, delta, waitT, rotT, byFloor,
       col1, col2, colMode, tstyle, base, timed, cams, initCam, flashes, shakes,
-      emitters, partEv, fxSegs, tileSegs, scrollSegs, mirrorSegs, filtEv, filtStates, bloomEv, bloomStates, bgEv, bgStates, bgBase, decos, decBack, decFront, hasDepthEv, maskShapes, animBase, animEv, pScale, rScale,
+      emitters, partEv, partBurst, fxSegs, tileSegs, scrollSegs, mirrorSegs, filtEv, filtStates, bloomEv, bloomStates, bgEv, bgStates, bgBase, decos, decBack, decFront, hasDepthEv, maskShapes, animBase, animEv, pScale, rScale,
       pre: (Number(S.countdownTicks ?? 4) || 0) * (60 / (Number(S.bpm) > 0 ? Number(S.bpm) : bpmAt[0])),
       end: T[n - 1] + 2 * (60 / bpmAt[n - 1]),
       info: { images: [...new Set(decos.map((d) => d.img).concat(bgBase.img, bgStates.map((b) => b.img)).filter(Boolean))], tiles: n, bpmMin: Math.min(...bpms), bpmMax: Math.max(...bpms), supported, unsupported, decoCount, unsupportedFilters: [...unsupportedFilters], duration: T[n - 1] },
@@ -585,8 +600,11 @@
   function camAt(t) { return camEval(L, t, lastLE(L.cams, t, (c) => c.t)); }
 
   /* ---------- 그리기 ---------- */
+  let shakeMul = 1, glitchMul = 1;
+  const GL_KINDS = new Set(["glitch", "aberr", "noise", "vhs", "pixel", "barsH", "barsV", "wave"]);
+  let rs = 1, emaMs = 8, rsCool = 0; // 렌더 해상도 배율(자동 조절)
   function resize() {
-    const r = cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    const r = cv.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio || 1) * rs;
     const w = Math.max(2, Math.round(r.width * dpr)), h = Math.max(2, Math.round(r.height * dpr));
     if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; small.width = Math.max(2, w >> 3); small.height = Math.max(2, h >> 3); }
   }
@@ -792,7 +810,11 @@
     const alpha = (d.obj === "planet" ? eng.dpcol[di].a * op : op) * (d.obj || d.text ? 1 : d.color.a);
     if (alpha <= 0.003) return;
     const [bx, by, k] = decoPlace(di, cam);
-    if (d.obj && (Math.abs(bx - cam.x) > vis + 3 || Math.abs(by - cam.y) > vis + 3)) return;
+    if (d.obj) { if (Math.abs(bx - cam.x) > vis + 3 || Math.abs(by - cam.y) > vis + 3) return; }
+    else if (d.img && !d.text) { // 화면 밖 이미지 건너뛰기
+      const im0 = assetImg(d.img);
+      if (im0) { const hd = 0.6 * Math.hypot(im0.width, im0.height) / 100 * Math.max(Math.abs(eng.dsx[di]), Math.abs(eng.dsy[di])) * k + 1 + Math.hypot(eng.dpvx[di], eng.dpvy[di]) * k; if (hd + vis < Math.hypot(bx - cam.x, by - cam.y)) return; }
+    }
     ctx.save(); ctx.globalAlpha = clamp(alpha, 0, 1);
     if (d.blend !== "None" && BLEND[d.blend]) ctx.globalCompositeOperation = BLEND[d.blend];
     ctx.translate(bx, by);
@@ -876,7 +898,8 @@
       const segs = L.fxSegs[name], k = lastLE(segs, t, (g) => g.t);
       if (k < 0) continue;
       const g = segs[k], p = g.dur > 0 ? clamp((t - g.t) / g.dur, 0, 1) : 1, v = lerp(g.from, g.to, g.ease(p));
-      if (v > 0.002 && g.kind && (!act[g.kind] || act[g.kind].v < v)) act[g.kind] = { v, props: g.props };
+      const vs = (v > 1 ? 1 + Math.log10(v) * 1.2 : v) * (GL_KINDS.has(g.kind) ? glitchMul : 1); // 100% 를 넘는 값은 완만하게 더 세게
+      if (vs > 0.002 && g.kind && (!act[g.kind] || act[g.kind].v < vs)) act[g.kind] = { v: vs, props: g.props };
     }
     return act;
   }
@@ -884,12 +907,12 @@
     const act = L.fxSegs ? fxAt(t) : {};
     const cssParts = [];
     const A = (k) => act[k] && act[k].v;
-    if (A("gray")) cssParts.push(`grayscale(${A("gray") * 100}%)`);
-    if (A("sepia")) cssParts.push(`sepia(${A("sepia") * 100}%)`);
-    if (A("invert")) cssParts.push(`invert(${A("invert") * 100}%)`);
+    if (A("gray")) cssParts.push(`grayscale(${Math.min(1, A("gray")) * 100}%)`);
+    if (A("sepia")) cssParts.push(`sepia(${Math.min(1, A("sepia")) * 100}%)`);
+    if (A("invert")) cssParts.push(`invert(${Math.min(1, A("invert")) * 100}%)`);
     if (A("blur")) cssParts.push(`blur(${(A("blur") * 7).toFixed(2)}px)`);
     if (A("contrast")) cssParts.push(`contrast(${100 + A("contrast") * 60}%) saturate(${100 + A("contrast") * 30}%)`);
-    if (A("night")) cssParts.push(`grayscale(${A("night") * 100}%) sepia(${A("night") * 40}%) hue-rotate(60deg) brightness(1.2)`);
+    if (A("night")) cssParts.push(`grayscale(${Math.min(1, A("night")) * 100}%) sepia(${Math.min(1, A("night")) * 40}%) hue-rotate(60deg) brightness(1.2)`);
     if (A("neon")) cssParts.push(`saturate(${100 + A("neon") * 150}%) contrast(${100 + A("neon") * 30}%)`);
     if (A("funk")) cssParts.push(`hue-rotate(${A("funk") * 360}deg)`);
     const fcss = cssParts.join(" ");
@@ -986,7 +1009,7 @@
           iv.push(cur);
         }
       }
-      if (!iv.length) continue;
+      if (!iv.length && !L.partBurst.length) continue;
       const kz = e.lockScale ? cam.zoom / 100 : 1;
       ctx.save();
       if (e.rel === "Camera" || e.rel === "CameraAspect") { ctx.translate(cam.x, cam.y); ctx.rotate(cam.rot * D2R); }
@@ -1018,6 +1041,23 @@
           ctx.drawImage(im, -w / 2, -h / 2, w, h); ctx.restore(); drawn++;
         }
       }
+      // EmitParticle: 한 번에 count 개 방출
+      for (const bu of L.partBurst) {
+        if (bu.t > T) break;
+        if (!String(bu.ev.tag || "").split(/\s+/).some((x) => e.tags.includes(x))) continue;
+        const age0 = (T - bu.t) * e.speed; if (age0 > e.life[1] + 0.01) continue;
+        const cnt = Math.min(200, Number(bu.ev.count) || 1);
+        for (let k = 0; k < cnt; k++) {
+          const sd = k * 13.7 + bu.t * 31.1 + e.id * 7.3, life = lerp(e.life[0], e.life[1], rnd(sd + 1)); if (age0 > life) continue;
+          const u = age0 / life; let al = 1;
+          if (e.grad && e.grad.length) { const g = e.grad; al = g[g.length - 1].a; for (let j = 0; j < g.length - 1; j++) if (u >= g[j].t && u <= g[j + 1].t) { al = lerp(g[j].a, g[j + 1].a, (u - g[j].t) / Math.max(1e-6, g[j + 1].t - g[j].t)); break; } if (u < g[0].t) al = g[0].a; }
+          al *= e.col.a; if (al <= 0.005) continue;
+          const vx = lerp(e.vel[0][0], e.vel[1][0], rnd(sd + 2)), vy = lerp(e.vel[0][1], e.vel[1][1], rnd(sd + 3));
+          const px = (rnd(sd + 4) - 0.5) * (e.scale[0] / 100) + vx * age0, py = (rnd(sd + 5) - 0.5) * (e.scale[1] / 100) + vy * age0, sw = lerp(e.size[0], e.size[1], rnd(sd + 6)) / 100;
+          ctx.globalAlpha = clamp(al, 0, 1); ctx.save(); ctx.translate(px * kz, py * kz); ctx.scale(kz, -kz);
+          const w = Math.min(img.width / 100 * sw / 10, 400), h = Math.min(img.height / 100 * sw / 10, 400); ctx.drawImage(im, -w / 2, -h / 2, w, h); ctx.restore();
+        }
+      }
       ctx.restore(); ctx.globalAlpha = 1;
     }
   }
@@ -1046,10 +1086,11 @@
         const e = s.ev, el = T - s.t;
         const sm = (x) => x * x * (3 - 2 * x);
         const fade = bool(e.fadeOut, true) ? 1 - sm(p) : 1, attack = sm(clamp(el / 0.07, 0, 1));
-        const amp = ((Number(e.strength ?? 100) / 100) * (Number(e.intensity ?? 100) / 100)) * 0.35 * fade * attack * (cam.zoom / 100);
+        const stN = Math.max(0, Number(e.strength ?? 100)) / 100, stS = stN <= 1 ? stN : Math.min(4, 1 + Math.log10(stN) * 1.5); // 강도: 맵 값 그대로(큰 값은 완만하게)
+        const amp = stS * 0.35 * fade * attack * (cam.zoom / 100) * shakeMul;
         // 부드러운 값 노이즈 (낮은 주파수 + 약한 고주파) — 끊기는 사인파 합 대신 사용
         const sn = (x, seed) => { const i = Math.floor(x), f = x - i, u = f * f * f * (f * (f * 6 - 15) + 10); return lerp(rnd(i * 1.7 + seed), rnd((i + 1) * 1.7 + seed), u) * 2 - 1; };
-        const hz = clamp(Number(e.frequency ?? 30), 1, 60) * 0.3, x = el * hz + i * 3.1;
+        const hz = clamp(Number(e.frequency ?? 0) || 9 * Math.sqrt(Math.max(0.05, Number(e.intensity ?? 100) / 100)), 1.5, 22), x = el * hz + i * 3.1; // 빈도: intensity 값에 따라
         shx += amp * (0.8 * sn(x, 11.3) + 0.2 * sn(x * 2.3, 5.7)); shy += amp * (0.8 * sn(x + 17.9, 23.1) + 0.2 * sn(x * 2.3 + 9.4, 41.2));
       }
     }
@@ -1139,7 +1180,7 @@
 
   /* ---------- 재생 제어 ---------- */
   const el = {
-    play: $("#c-play"), seek: $("#c-seek"), time: $("#c-time"), rate: $("#c-rate"), hit: $("#c-hit"), vol: $("#c-vol"), off: $("#c-off"),
+    shk: $("#c-shk"), gl: $("#c-gl"), play: $("#c-play"), seek: $("#c-seek"), time: $("#c-time"), rate: $("#c-rate"), hit: $("#c-hit"), vol: $("#c-vol"), off: $("#c-off"),
     fs: $("#c-fs"), zoom: $("#c-zoom"), empty: $("#empty"), info: $("#info"), infoBody: $("#info-body"), infoBtn: $("#c-info"), title: $("#hud-title"), msg: $("#pmsg"),
   };
   const fmt = (s) => { const neg = s < 0; s = Math.abs(s); const m = Math.floor(s / 60), r = s - m * 60; return (neg ? "-" : "") + m + ":" + r.toFixed(2).padStart(5, "0"); };
@@ -1178,7 +1219,12 @@
       if (T >= L.end) { T = L.end; setPlaying(false); }
       syncAudio();
     }
-    render();
+    const tr0 = performance.now(); render();
+    emaMs = emaMs * 0.92 + (performance.now() - tr0) * 0.08;
+    if (--rsCool <= 0) { // 프레임이 오래 걸리면 해상도를 낮추고, 여유가 있으면 다시 올린다
+      if (emaMs > 18 && rs > 0.5) { rs = Math.max(0.5, rs - 0.125); rsCool = 45; }
+      else if (emaMs < 7 && rs < 1) { rs = Math.min(1, rs + 0.125); rsCool = 90; }
+    }
     el.time.textContent = fmt(Math.min(T, L.info.duration)) + " / " + fmt(L.info.duration);
     if (document.activeElement !== el.seek) el.seek.value = T;
   }
@@ -1190,12 +1236,13 @@
     let lv;
     try { lv = buildLevel(obj); } catch (e) { say(e.message || "맵을 해석하지 못했습니다.", true); return; }
     L = lv; eng = new Engine(L); lastFilter = "x";
+    mapKey = String(name || L.S.song || "map") + "|" + L.n; applyMapFx();
     pitch = clamp((Number(L.S.pitch) || 100) / 100, 0.1, 5);
     offsetMs = Number(L.S.offset) || 0; el.off.value = Math.round(offsetMs);
     el.seek.min = -L.pre; el.seek.max = L.end; el.seek.step = 0.01;
     T = -L.pre; eng.seek(T); lastIdx = 0; playing = false; el.play.textContent = "재생";
     el.empty.classList.add("hidden");
-    ["c-zoom", "c-play", "c-seek", "c-rate", "c-hit", "c-vol", "c-off", "c-info", "c-fs"].forEach((id) => ($("#" + id).disabled = false));
+    ["c-shk", "c-gl", "c-zoom", "c-play", "c-seek", "c-rate", "c-hit", "c-vol", "c-off", "c-info", "c-fs"].forEach((id) => ($("#" + id).disabled = false));
     const title = [L.S.artist, L.S.song].filter(Boolean).join(" - ").replace(/<\/?(color|size|b|i|material|quad)[^>]*>/gi, "") || name;
     el.title.textContent = title; document.title = title + " · 맵 테스트";
     infoArgs = [L, obj, name]; renderInfo(L, obj, name);
@@ -1331,6 +1378,17 @@
     else if (e.code === "ArrowRight") { e.preventDefault(); seekTo(T + (e.shiftKey ? 1 : 5)); }
     else if (e.code === "Home") seekTo(-L.pre);
   });
+  // 맵마다 흔들림/글리치 세기를 따로 기억 (브라우저 저장소가 막혀 있으면 그냥 기본값)
+  let mapKey = "";
+  const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* 무시 */ } };
+  function applyMapFx() {
+    const sv = Number(lsGet("adofaiPlayer:shk:" + mapKey)), gv = Number(lsGet("adofaiPlayer:gl:" + mapKey));
+    el.shk.value = Number.isFinite(sv) && lsGet("adofaiPlayer:shk:" + mapKey) !== null ? sv : 100; el.gl.value = Number.isFinite(gv) && lsGet("adofaiPlayer:gl:" + mapKey) !== null ? gv : 100;
+    shakeMul = Number(el.shk.value) / 100; glitchMul = Number(el.gl.value) / 100;
+  }
+  el.shk.addEventListener("input", () => { shakeMul = Number(el.shk.value) / 100; lsSet("adofaiPlayer:shk:" + mapKey, el.shk.value); });
+  el.gl.addEventListener("input", () => { glitchMul = Number(el.gl.value) / 100; lsSet("adofaiPlayer:gl:" + mapKey, el.gl.value); });
   el.zoom.addEventListener("input", () => { viewScale = Number(el.zoom.value) / 100; });
   cv.addEventListener("wheel", (e) => { e.preventDefault(); viewScale = clamp(viewScale * (e.deltaY > 0 ? 0.92 : 1.08), 0.2, 2); el.zoom.value = Math.round(viewScale * 100); }, { passive: false });
   el.vol.value = vol;
