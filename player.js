@@ -162,17 +162,19 @@
     const T = new Float64Array(n), bpmAt = new Float64Array(n);
     const cw = new Uint8Array(n), delta = new Float64Array(n), waitT = new Float64Array(n), rotT = new Float64Array(n);
     let bpm = Number(S.bpm) > 0 ? Number(S.bpm) : 100, dirCW = true;
+    const ticon = new Uint8Array(n); // 타일 위 이벤트 아이콘: 1 회전방향(Twirl), 2 빨라짐, 3 느려짐
     for (let i = 0; i < n; i++) {
-      let pause = 0, hold = 0;
+      let pause = 0, hold = 0; const bpm0 = bpm; let tw = false;
       for (const ev of byFloor[i]) {
         if (ev.eventType === "SetSpeed") {
           if (ev.speedType === "Multiplier") bpm *= Number(ev.bpmMultiplier) || 1;
           else if (Number(ev.beatsPerMinute) > 0) bpm = Number(ev.beatsPerMinute);
-        } else if (ev.eventType === "Twirl") dirCW = !dirCW;
+        } else if (ev.eventType === "Twirl") { dirCW = !dirCW; tw = true; }
         else if (ev.eventType === "Pause") pause += Number(ev.duration) || 0;
         else if (ev.eventType === "Hold") hold += Number(ev.duration) || 0;
       }
       bpmAt[i] = bpm; cw[i] = dirCW ? 1 : 0;
+      if (tw) ticon[i] = 1; else if (bpm > bpm0 * 1.0001) ticon[i] = 2; else if (bpm < bpm0 * 0.9999) ticon[i] = 3;
       const beat = 60 / bpm;
       let d = 0;
       if (i < n - 1) {
@@ -425,7 +427,7 @@
     const decoCount = 0;
 
     const out = {
-      S, n, X, Y, SHX, SHY, eff, mid, aIn, aOut, T, bpmAt, cw, delta, waitT, rotT, byFloor,
+      S, n, X, Y, SHX, SHY, eff, mid, aIn, aOut, T, bpmAt, cw, delta, ticon, waitT, rotT, byFloor,
       col1, col2, colMode, tstyle, base, timed, cams, initCam, flashes, shakes,
       emitters, partEv, partBurst, fxSegs, tileSegs, scrollSegs, mirrorSegs, filtEv, filtStates, bloomEv, bloomStates, bgEv, bgStates, bgBase, decos, decBack, decFront, hasDepthEv, maskShapes, animBase, animEv, pScale, rScale,
       pre: (Number(S.countdownTicks ?? 4) || 0) * (60 / (Number(S.bpm) > 0 ? Number(S.bpm) : bpmAt[0])),
@@ -677,6 +679,25 @@
       ctx.lineWidth = 0.66; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.4), 0.95); ctx.stroke();
       ctx.lineWidth = 0.6; ctx.strokeStyle = css(color); ctx.stroke();
       ctx.lineWidth = 0.34; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.14)); ctx.stroke();
+    }
+    const ic = L.ticon[i];
+    if (ic && mode !== "ghost") { // 타일 위 아이콘: 회전방향(내각 스핀=빨강 / 외각 스핀=파랑), 속도 변화(빨라짐=빨강 »)
+      const inner = L.delta[i] <= 180 + 1e-6, col2 = inner ? "#e5352f" : "#2f78ff";
+      ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.scale(1.45, 1.45);
+      if (ic === 1) {
+        const sgn = L.cw[i] ? -1 : 1, TH = Math.PI * 2.6; // y축이 위쪽이므로 시계=각도 감소
+        ctx.beginPath();
+        for (let a = 0; a <= TH; a += 0.12) { const r = 0.02 + 0.2 * (a / TH), ang = sgn * a; const px2 = Math.cos(ang) * r, py2 = Math.sin(ang) * r; if (a === 0) ctx.moveTo(px2, py2); else ctx.lineTo(px2, py2); }
+        ctx.lineWidth = 0.085; ctx.strokeStyle = "rgba(20,8,30,.75)"; ctx.stroke();
+        ctx.lineWidth = 0.05; ctx.strokeStyle = "#9a45c4"; ctx.stroke();
+        const ea = sgn * TH, er = 0.22, ex = Math.cos(ea) * er, ey = Math.sin(ea) * er, tx = -Math.sin(ea) * sgn, ty = Math.cos(ea) * sgn; // 접선 방향
+        ctx.beginPath(); ctx.moveTo(ex + tx * 0.11, ey + ty * 0.11); ctx.lineTo(ex - ty * 0.09, ey + tx * 0.09); ctx.lineTo(ex + ty * 0.09, ey - tx * 0.09); ctx.closePath();
+        ctx.fillStyle = col2; ctx.strokeStyle = "rgba(20,8,30,.8)"; ctx.lineWidth = 0.03; ctx.stroke(); ctx.fill();
+      } else {
+        const col3 = ic === 2 ? "#e5352f" : "#2f78ff", dir = ic === 2 ? 1 : -1;
+        ctx.lineWidth = 0.06; ctx.strokeStyle = col3;
+        for (const off of [-0.07, 0.07]) { ctx.beginPath(); ctx.moveTo(off - dir * 0.06, 0.1); ctx.lineTo(off + dir * 0.06, 0); ctx.lineTo(off - dir * 0.06, -0.1); ctx.stroke(); }
+      }
     }
     ctx.restore();
   }
