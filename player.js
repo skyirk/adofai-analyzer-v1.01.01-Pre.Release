@@ -82,7 +82,7 @@
   }
 
   /* ---------- 지원 이벤트 ---------- */
-  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle", "EmitParticle", "SetConditionalEvents", "SetInputEvent"]);
+  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle", "EmitParticle", "SetConditionalEvents", "SetInputEvent", "SetDefaultText"]);
   const HARMLESS = new Set(["EditorComment", "Bookmark", "SetHitsound", "Checkpoint", "SetFrameRate", "SetFloorIcon", "ScaleMargin", "Hide", "PlaySound"]);
   // 필터 이름 -> 효과 종류 (기본 SetFilter 와 SetFilterAdvanced 의 CameraFilterPack_* 공통)
   const FX_BASIC = { Grayscale: "gray", Sepia: "sepia", Invert: "invert", Blur: "blur", GaussianBlur: "blur", BlurFocus: "blur", Waves: "wave", LightWater: "wave", Aberration: "aberr", Static: "noise", Grain: "noise", Compression: "pixel", Contrast: "contrast", Sharpen: "contrast", VHS: "vhs", NightVision: "night", Neon: "neon", Funk: "funk", Glitch: "glitch", Pixelate: "pixel", Mosaic: "pixel" };
@@ -222,7 +222,7 @@
     }
 
     // 동적 이벤트
-    const timed = [], cams = [], flashes = [], shakes = [], filtEv = [], bloomEv = [], bgEv = [], partEv = [], partBurst = [];
+    const timed = [], cams = [], flashes = [], shakes = [], filtEv = [], bloomEv = [], bgEv = [], partEv = [], partBurst = [], defText = [];
     const typeCount = {}, unsupportedFilters = new Set();
     const byT = (a, b) => a.t - b.t;
     for (const ev of actions) typeCount[ev.eventType] = (typeCount[ev.eventType] || 0) + 1;
@@ -297,10 +297,11 @@
         case "CustomBackground": bgEv.push({ t, ev }); break;
         case "SetParticle": partEv.push({ t, ev }); break;
         case "EmitParticle": partBurst.push({ t, ev }); break;
+        case "SetDefaultText": defText.push({ t, dur: evDur(ev), ev, ease: easeFn(ev.ease) }); break;
         default: break;
       }
     }
-    [timed, cams, flashes, shakes, filtEv, bloomEv, bgEv, partEv, partBurst].forEach((l) => l.sort(byT));
+    [timed, cams, flashes, shakes, filtEv, bloomEv, bgEv, partEv, partBurst, defText].forEach((l) => l.sort(byT));
 
     // 카메라 상태 (이벤트마다 도착 상태)
     const initCam = { rel: S.relativeTo || "Player", pos: Array.isArray(S.position) ? [Number(S.position[0]) || 0, Number(S.position[1]) || 0] : [0, 0], rot: Number(S.rotation) || 0, zoom: Number(S.zoom) || 100, tile: 0 };
@@ -448,7 +449,7 @@
     const out = {
       S, n, X, Y, SHX, SHY, eff, mid, aIn, aOut, T, bpmAt, cw, delta, ticon, waitT, rotT, byFloor,
       col1, col2, colMode, tstyle, base, timed, cams, initCam, flashes, shakes,
-      emitters, partEv, partBurst, fxSegs, tileSegs, scrollSegs, mirrorSegs, filtEv, filtStates, bloomEv, bloomStates, bgEv, bgStates, bgBase, decos, decBack, decFront, hasDepthEv, maskShapes, animBase, animEv, pScale, rScale,
+      emitters, partEv, partBurst, defText, fxSegs, tileSegs, scrollSegs, mirrorSegs, filtEv, filtStates, bloomEv, bloomStates, bgEv, bgStates, bgBase, decos, decBack, decFront, hasDepthEv, maskShapes, animBase, animEv, pScale, rScale,
       pre: (Number(S.countdownTicks ?? 4) || 0) * (60 / (Number(S.bpm) > 0 ? Number(S.bpm) : bpmAt[0])),
       end: T[n - 1] + 2 * (60 / bpmAt[n - 1]),
       info: { images: [...new Set(decos.map((d) => d.img).concat(bgBase.img, bgStates.map((b) => b.img)).filter(Boolean))], tiles: n, bpmMin: Math.min(...bpms), bpmMax: Math.max(...bpms), supported, unsupported, decoCount, unsupportedFilters: [...unsupportedFilters], duration: T[n - 1] },
@@ -1102,6 +1103,52 @@
     }
   }
 
+  // 레벨 제목 텍스트(SetDefaultText): 색(투명도)·위치·내용을 시간에 따라 바꾼다. 화면 고정 오버레이.
+  function richLines(str, baseCol) {
+    const lines = [[]]; let size = 36, col = baseCol, bold = false, ital = false;
+    const re = /<(\/?)(size|color|b|i)(?:=([^>]*))?>|([^<]+)|</g; let m;
+    while ((m = re.exec(String(str).replace(/\\n/g, "\n")))) {
+      if (m[4] !== undefined) { m[4].split("\n").forEach((part, k) => { if (k > 0) lines.push([]); if (part) lines[lines.length - 1].push({ txt: part, size, col, bold, ital }); }); continue; }
+      if (!m[2]) continue;
+      const close = m[1] === "/", tg = m[2];
+      if (tg === "size") size = close ? 36 : Number(m[3]) || 36;
+      else if (tg === "color") col = close ? baseCol : (hex(String(m[3] || "").replace(/^#/, ""), baseCol) || baseCol);
+      else if (tg === "b") bold = !close; else if (tg === "i") ital = !close;
+    }
+    return lines;
+  }
+  function drawTitle(t, W, H) {
+    const ds = L.defText; if (!ds || !ds.length) return;
+    const tcOf = (d) => (d.ev.defaultTextColor ? hex(d.ev.defaultTextColor, null) : null);
+    const colAt = (upto, tt, c0) => { // 앞쪽 upto 개 이벤트를 tt 시각에 평가한 색
+      let c = c0;
+      for (let j = 0; j < upto; j++) {
+        const d = ds[j], tc = tcOf(d); if (!tc || d.t > tt) continue;
+        const p = d.dur > 0 ? d.ease(clamp((tt - d.t) / d.dur, 0, 1)) : 1, f = d.from;
+        c = p >= 1 ? { r: tc.r, g: tc.g, b: tc.b, a: tc.a } : { r: lerp(f.r, tc.r, p), g: lerp(f.g, tc.g, p), b: lerp(f.b, tc.b, p), a: lerp(f.a, tc.a, p) };
+      }
+      return c;
+    };
+    const c00 = { r: 255, g: 255, b: 255, a: 1 };
+    if (!ds[0].from) for (let j = 0; j < ds.length; j++) ds[j].from = colAt(j, ds[j].t, c00); // 각 이벤트가 시작될 때의 색(한 번만 계산)
+    let pos = [0, 0], text = null;
+    for (const d of ds) { if (d.t > t) break; const e = d.ev; if (Array.isArray(e.levelTitlePosition)) pos = [Number(e.levelTitlePosition[0]) || 0, Number(e.levelTitlePosition[1]) || 0]; if (typeof e.levelTitleText === "string") text = e.levelTitleText; }
+    const c = colAt(ds.length, t, c00);
+    if (c.a <= 0.01) return;
+    const lines = richLines(text !== null ? text : [L.S.artist, L.S.song].filter(Boolean).join(" - "), { r: c.r, g: c.g, b: c.b, a: 1 });
+    const k = H / 1080, cx = W / 2 + pos[0] * k * 1.0, cy = H / 2 - pos[1] * k;
+    ctx.save(); ctx.globalAlpha = clamp(c.a, 0, 1); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    let y = cy - ((lines.length - 1) * 0.6 * 36 * k) / 2;
+    for (const ln of lines) {
+      const tot = ln.reduce((s2, sg) => { ctx.font = `${sg.ital ? "italic " : ""}${sg.bold ? "700 " : ""}${Math.max(6, sg.size * k)}px system-ui, sans-serif`; return s2 + ctx.measureText(sg.txt).width; }, 0);
+      let x = cx - tot / 2, lh = 0;
+      ctx.textAlign = "left";
+      for (const sg of ln) { const fpx = Math.max(6, sg.size * k); ctx.font = `${sg.ital ? "italic " : ""}${sg.bold ? "700 " : ""}${fpx}px system-ui, sans-serif`; ctx.fillStyle = css(sg.col); ctx.shadowColor = "rgba(0,0,0,.6)"; ctx.shadowBlur = 4 * k; ctx.fillText(sg.txt, x, y); x += ctx.measureText(sg.txt).width; lh = Math.max(lh, fpx); }
+      y += lh * 1.2;
+    }
+    ctx.restore();
+  }
+
   function render() {
     resize();
     const W = cv.width, H = cv.height;
@@ -1200,6 +1247,7 @@
     }
 
     postProcess(T, W, H);
+    drawTitle(T, W, H);
 
     // 히트음
     if (ps.i !== lastIdx) {
@@ -1284,7 +1332,7 @@
     el.empty.classList.add("hidden");
     ["c-shk", "c-gl", "c-zoom", "c-play", "c-seek", "c-rate", "c-hit", "c-vol", "c-off", "c-info", "c-fs"].forEach((id) => ($("#" + id).disabled = false));
     const title = [L.S.artist, L.S.song].filter(Boolean).join(" - ").replace(/<\/?(color|size|b|i|material|quad)[^>]*>/gi, "") || name;
-    el.title.textContent = title; document.title = title + " · 맵 테스트";
+    el.title.textContent = title; el.title.style.display = L.defText.length ? "none" : ""; document.title = title + " · 맵 테스트";
     infoArgs = [L, obj, name]; renderInfo(L, obj, name);
     say(`불러왔습니다 · 타일 ${L.n.toLocaleString()}개.` + (audio ? " 음악도 불러왔습니다." : " 음악 파일을 같이 불러오면 소리가 재생됩니다."));
   }
