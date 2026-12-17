@@ -82,7 +82,7 @@
   }
 
   /* ---------- 지원 이벤트 ---------- */
-  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle", "EmitParticle", "SetConditionalEvents"]);
+  const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle", "EmitParticle", "SetConditionalEvents", "SetInputEvent"]);
   const HARMLESS = new Set(["EditorComment", "Bookmark", "SetHitsound", "Checkpoint", "SetFrameRate", "SetFloorIcon", "ScaleMargin", "Hide", "PlaySound"]);
   // 필터 이름 -> 효과 종류 (기본 SetFilter 와 SetFilterAdvanced 의 CameraFilterPack_* 공통)
   const FX_BASIC = { Grayscale: "gray", Sepia: "sepia", Invert: "invert", Blur: "blur", GaussianBlur: "blur", BlurFocus: "blur", Waves: "wave", LightWater: "wave", Aberration: "aberr", Static: "noise", Grain: "noise", Compression: "pixel", Contrast: "contrast", Sharpen: "contrast", VHS: "vhs", NightVision: "night", Neon: "neon", Funk: "funk", Glitch: "glitch", Pixelate: "pixel", Mosaic: "pixel" };
@@ -246,11 +246,30 @@
         for (const key of ["perfectTag", "hitTag", "earlyPerfectTag"]) { const v = String(ce[key] || "").trim(); if (v && v !== "NONE") tags.push(...v.split(/\s+/)); }
         const evs = []; for (const tgn of new Set(tags)) for (const e of byTag.get(tgn) || []) evs.push(e);
         if (!evs.length) continue;
-        for (let g = Math.max(0, ce.floor | 0); g < f1; g++) { if (items.length > 400000) break; const tg0 = T[g]; for (const e of evs) items.push({ ev: e, t: tg0 + (Number(e.angleOffset) || 0) / 180 * (60 / bpmAt[Math.min(g, n - 1)]) * 0 }); }
+        for (let g = Math.max(0, ce.floor | 0); g < f1; g++) { if (items.length > 900000) break; const tg0 = T[g]; for (const e of evs) items.push({ ev: e, t: tg0 + (Number(e.angleOffset) || 0) / 180 * (60 / bpmAt[Math.min(g, n - 1)]) * 0 }); }
+      }
+    }
+    // 입력 이벤트(SetInputEvent): 오토 재생은 타일을 밟는 순간(정확한 박자)에 키를 누른다.
+    // 키 입력(Any/Down)마다 "그 시각 이전에 가장 마지막으로 설정된" targetEventTag 이벤트를 실행한다. (NONE 이면 아무것도 안 함)
+    {
+      const ins = items.filter((it) => it.ev.eventType === "SetInputEvent" && String(it.ev.target || "Any") === "Any" && String(it.ev.state || "Down") === "Down").sort((x, y) => x.t - y.t);
+      if (ins.length) {
+        const byTag2 = new Map();
+        for (const tg of tagged) for (const x of tg.tags) { if (!byTag2.has(x)) byTag2.set(x, []); byTag2.get(x).push(tg.ev); }
+        let ptr = -1;
+        for (let g = 1; g < n && items.length <= 900000; g++) {
+          if (mid[g]) continue;
+          const th = T[g];
+          while (ptr + 1 < ins.length && ins[ptr + 1].t <= th + 1e-6) ptr++;
+          if (ptr < 0) continue;
+          const tag = String(ins[ptr].ev.targetEventTag || "").trim();
+          if (!tag || tag === "NONE") continue;
+          for (const tn of new Set(tag.split(/\s+/))) for (const e of byTag2.get(tn) || []) items.push({ ev: e, t: th });
+        }
       }
     }
     for (const re of actions) {
-      if (re.eventType !== "RepeatEvents" || items.length > 400000) continue;
+      if (re.eventType !== "RepeatEvents" || items.length > 900000) continue;
       const F = re.floor | 0, rt = String(re.tag || "").split(/\s+/).filter(Boolean);
       if (!rt.length) continue;
       const fc = Math.max(1, Number(re.floorCount) || 1), reps = clamp(Number(re.repetitions) || 0, 0, 2000), iv = Number(re.interval) || 1;
