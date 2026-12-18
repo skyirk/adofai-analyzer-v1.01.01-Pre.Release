@@ -313,7 +313,7 @@
       const rel = e.relativeTo || prev.rel;
       c.to = {
         rel, tile: c.floor,
-        pos: [typeof p[0] === "number" ? p[0] : prev.pos[0], typeof p[1] === "number" ? p[1] : prev.pos[1]],
+        pos: [typeof p[0] === "number" ? p[0] : rel !== prev.rel ? 0 : prev.pos[0], typeof p[1] === "number" ? p[1] : rel !== prev.rel ? 0 : prev.pos[1]],
         rot: typeof e.rotation === "number" ? e.rotation : prev.rot,
         zoom: typeof e.zoom === "number" ? e.zoom : prev.zoom,
       };
@@ -479,6 +479,18 @@
       this.dstyle = this.L.decos.map((d) => d.style); this.dcol = this.L.decos.map((d) => d.col); this.dpcol = this.L.decos.map((d) => d.pcol);
       this.ptr = 0; this.active = []; this.last = -Infinity; this.n = n;
     }
+    // 새 트윈이 같은 장식의 같은 속성을 건드리면 진행 중이던 이전 트윈은 그 속성에서 중단 (나중 이벤트가 이김)
+    supersede(tw) {
+      if (!tw.idx || !tw.idx.length) return;
+      const mine = new Set(tw.idx), arrs = new Set(tw.props.map((p) => p.arr)), carrs = new Set((tw.cprops || []).map((p) => p.arr));
+      for (const o of this.active) {
+        if (o === tw || !o.idx) continue;
+        let hit = false; for (const i of o.idx) if (mine.has(i)) { hit = true; break; }
+        if (!hit) continue;
+        o.props = o.props.filter((p) => !arrs.has(p.arr));
+        if (o.cprops) o.cprops = o.cprops.filter((p) => !carrs.has(p.arr));
+      }
+    }
     start(it) {
       if (it.kind === "recolor") {
         const e = it.ev;
@@ -497,7 +509,7 @@
         if (e.trackColor) addC(this.dcol, e.trackColor);
         if (e.planetColor) addC(this.dpcol, e.planetColor);
         if (typeof e.trackOpacity === "number") tw.props.push({ arr: this.dop, target: e.trackOpacity / 100, s: Float32Array.from(it.idx, (i) => this.dop[i]) });
-        if (tw.props.length || tw.cprops.length) this.active.push(tw);
+        if (tw.props.length || tw.cprops.length) { this.supersede(tw); this.active.push(tw); }
         return;
       }
       if (it.kind === "decmove") {
@@ -517,7 +529,7 @@
         two(e.pivotOffset, this.dpvx, this.dpvy);
         two(e.parallax, this.dparx, this.dpary);
         two(e.parallaxOffset, this.dpox, this.dpoy);
-        if (tw.props.length || tw.cprops.length) this.active.push(tw);
+        if (tw.props.length || tw.cprops.length) { this.supersede(tw); this.active.push(tw); }
         return;
       }
       const e = it.ev, a = Math.min(it.a, it.b), b = Math.max(it.a, it.b), cnt = b - a + 1;
@@ -681,11 +693,12 @@
     ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(0, 0); ctx.lineTo(qx, qy);
     ctx.globalAlpha = al;
     if (L.mid[i]) {
-      // 미드스핀: 한쪽만 이어진 짧은 타일 + 마름모 표식
-      ctx.beginPath(); ctx.moveTo(px * 0.7, py * 0.7); ctx.lineTo(0, 0);
-      ctx.lineWidth = 0.9; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.6), 0.9); ctx.stroke();
-      ctx.lineWidth = 0.7; ctx.strokeStyle = css(mix(color, { r: 255, g: 255, b: 255 }, 0.25)); ctx.stroke();
-      ctx.fillStyle = "rgba(255,255,255,.85)"; ctx.beginPath(); ctx.moveTo(0, 0.16); ctx.lineTo(0.16, 0); ctx.lineTo(0, -0.16); ctx.lineTo(-0.16, 0); ctx.closePath(); ctx.fill();
+      // 미드스핀: 오각형 홈 플레이트 (이전 타일 반대쪽으로 뾰족)
+      ctx.rotate(Math.atan2(-py, -px));
+      // 미드스핀 각: 들어온 방향과 미드스핀 다음 타일이 나가는 방향 사이
+      const nx = i + 1 < L.n - 1 ? L.eff[i + 1] : L.aIn[i];
+      const turn = Math.abs(((L.aIn[i] - nx) % 360 + 540) % 360 - 180);
+      if (turn <= 1) drawCapsule(L.tstyle[i], color); else drawHomePlate(L.tstyle[i], color);
       ctx.restore(); return;
     }
     const style = L.tstyle[i];
@@ -779,7 +792,30 @@
     }
     ctx.restore();
   }
-  function strokeShape(px, py, qx, qy, style, color, mid) {
+  // 미드스핀: 오각형 홈 플레이트 (뒷면 평평, 앞이 뾰족). 로컬 +x 방향이 뾰족한 쪽
+  function homePlatePath() {
+    ctx.beginPath(); ctx.moveTo(-0.46, -0.4); ctx.lineTo(0.06, -0.4); ctx.lineTo(0.46, 0); ctx.lineTo(0.06, 0.4); ctx.lineTo(-0.46, 0.4); ctx.closePath();
+  }
+  // 각이 1° 이하인 미드스핀: 한쪽 끝이 둥근 직선 타일. 로컬 +x 가 둥근 쪽
+  function drawCapsule(style, color) {
+    const white = { r: 255, g: 255, b: 255 };
+    ctx.lineCap = "round"; ctx.lineJoin = "round";
+    ctx.beginPath(); ctx.moveTo(-0.5, 0); ctx.lineTo(0.2, 0);
+    ctx.lineWidth = 0.7; ctx.strokeStyle = "rgba(0,0,0,.65)"; ctx.stroke();
+    ctx.lineWidth = 0.6; ctx.strokeStyle = css(color); ctx.stroke();
+    ctx.lineWidth = 0.3; ctx.strokeStyle = css(mix(color, white, 0.3), 0.55); ctx.stroke();
+    ctx.lineCap = "butt";
+  }
+  function drawHomePlate(style, color) {
+    const white = { r: 255, g: 255, b: 255 };
+    ctx.lineJoin = "round";
+    homePlatePath(); ctx.lineWidth = 0.1; ctx.strokeStyle = "rgba(0,0,0,.65)"; ctx.stroke();
+    ctx.fillStyle = css(color); ctx.fill();
+    if (style === "Neon" || style === "NeonLight") { ctx.lineWidth = 0.06; ctx.strokeStyle = css(mix(color, white, 0.6)); ctx.stroke(); }
+    else { ctx.lineWidth = 0.05; ctx.strokeStyle = css(mix(color, white, 0.4), 0.9); ctx.stroke(); }
+  }
+  function strokeShape(px, py, qx, qy, style, color, mid, flat) {
+    if (mid) { if (flat) drawCapsule(style, color); else drawHomePlate(style, color); return; }
     ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(0, 0); ctx.lineTo(qx, qy);
     const white = { r: 255, g: 255, b: 255 };
     if (style === "Basic" || style === "Minimal") { ctx.lineWidth = 0.8; ctx.strokeStyle = css(color); ctx.stroke(); }
@@ -878,7 +914,7 @@
     if (d.obj === "floor") {
       ctx.scale(sx, sy); ctx.lineJoin = "miter"; ctx.lineCap = "butt";
       const h = 0.465, a2 = d.angle * D2R;
-      strokeShape(h, 0, d.tmid ? h : Math.cos(a2) * h, d.tmid ? 0 : Math.sin(a2) * h, eng.dstyle[di], eng.dcol[di], d.tmid);
+      strokeShape(h, 0, d.tmid ? h : Math.cos(a2) * h, d.tmid ? 0 : Math.sin(a2) * h, eng.dstyle[di], eng.dcol[di], d.tmid, Math.abs(((d.angle % 360) + 360) % 360 - 0) <= 1 || Math.abs(((d.angle % 360) + 360) % 360 - 360) <= 1);
       const ic = ICONS[eng.dicon[di]];
       if (ic) { ctx.save(); ctx.scale(0.0055, -0.0055); ctx.font = "100px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = "rgba(255,255,255,.92)"; ctx.fillText(ic, 0, 0); ctx.restore(); }
     } else if (d.obj === "planet") {
