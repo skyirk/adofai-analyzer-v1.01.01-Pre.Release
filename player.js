@@ -82,6 +82,8 @@
   }
 
   /* ---------- 지원 이벤트 ---------- */
+  const L_isText = (d) => !!d.text;
+  const VIEW_TILES = 6.3; // 줌 100 에서 화면 세로에 보이는 타일 수(원본은 10, 타일이 더 크게 보이도록 7)
   const SUPPORTED = new Set(["SetSpeed", "Twirl", "Pause", "Hold", "MoveCamera", "MoveTrack", "PositionTrack", "ColorTrack", "RecolorTrack", "Flash", "SetFilter", "Bloom", "ShakeScreen", "CustomBackground", "MoveDecorations", "AddDecoration", "AddText", "AddObject", "SetObject", "SetText", "RepeatEvents", "ScalePlanets", "ScaleRadius", "AnimateTrack", "SetFilterAdvanced", "ScreenTile", "ScreenScroll", "HallOfMirrors", "SetParticle", "EmitParticle", "SetConditionalEvents", "SetInputEvent", "SetDefaultText"]);
   const HARMLESS = new Set(["EditorComment", "Bookmark", "SetHitsound", "Checkpoint", "SetFrameRate", "SetFloorIcon", "ScaleMargin", "Hide", "PlaySound"]);
   // 필터 이름 -> 효과 종류 (기본 SetFilter 와 SetFilterAdvanced 의 CameraFilterPack_* 공통)
@@ -473,7 +475,7 @@
       this.dpvx = Float32Array.from(this.L.decos, (d) => d.pivot[0]); this.dpvy = Float32Array.from(this.L.decos, (d) => d.pivot[1]);
       this.dparx = Float32Array.from(this.L.decos, (d) => (d.parallax ? d.parallax[0] : 0)); this.dpary = Float32Array.from(this.L.decos, (d) => (d.parallax ? d.parallax[1] : 0));
       this.dpox = Float32Array.from(this.L.decos, (d) => d.parOff[0]); this.dpoy = Float32Array.from(this.L.decos, (d) => d.parOff[1]);
-      this.ddepth = Float32Array.from(this.L.decos, (d) => d.depth); this.drel = this.L.decos.map((d) => d.rel); this.dicon = this.L.decos.map((d) => d.icon); this.depthVer = 0; this.dtext = this.L.decos.map((d) => d.str);
+      this.ddepth = Float32Array.from(this.L.decos, (d) => d.depth); this.drel = this.L.decos.map((d) => d.rel); this.dicon = this.L.decos.map((d) => d.icon); this.depthVer = 0; this.dtext = this.L.decos.map((d) => d.str); this.dimg = this.L.decos.map((d) => d.img); this.dtint = this.L.decos.map((d) => ({ ...d.color }));
       this.dstyle = this.L.decos.map((d) => d.style); this.dcol = this.L.decos.map((d) => d.col); this.dpcol = this.L.decos.map((d) => d.pcol);
       this.ptr = 0; this.active = []; this.last = -Infinity; this.n = n;
     }
@@ -502,8 +504,10 @@
         const e = it.ev;
         if (typeof e.visible === "boolean") for (const i of it.idx) this.dvis[i] = e.visible ? 1 : 0;
         if (typeof e.relativeTo === "string") for (const i of it.idx) this.drel[i] = e.relativeTo;
+        if (typeof e.decorationImage === "string" && e.decorationImage) for (const i of it.idx) if (!L_isText(this.L.decos[i])) this.dimg[i] = e.decorationImage; // 이미지 교체
         if (typeof e.depth === "number") { for (const i of it.idx) this.ddepth[i] = e.depth; this.depthVer++; }
-        const tw = { t0: it.t, dur: it.dur, idx: it.idx, ease: it.ease, props: [] };
+        const tw = { t0: it.t, dur: it.dur, idx: it.idx, ease: it.ease, props: [], cprops: [] };
+        if (e.color) { const c = hex(e.color, null); if (c) tw.cprops.push({ arr: this.dtint, target: { r: c.r, g: c.g, b: c.b, a: c.a }, s: it.idx.map((i) => this.dtint[i]) }); }
         const addD = (arr, target) => { if (typeof target === "number" && !Number.isNaN(target)) tw.props.push({ arr, target, s: Float32Array.from(it.idx, (i) => arr[i]) }); };
         const two = (v, a1, a2, div = 1) => { if (Array.isArray(v)) { addD(a1, typeof v[0] === "number" ? v[0] / div : null); addD(a2, typeof v[1] === "number" ? v[1] / div : null); } };
         two(e.positionOffset, this.dpx, this.dpy);
@@ -513,7 +517,7 @@
         two(e.pivotOffset, this.dpvx, this.dpvy);
         two(e.parallax, this.dparx, this.dpary);
         two(e.parallaxOffset, this.dpox, this.dpoy);
-        if (tw.props.length) this.active.push(tw);
+        if (tw.props.length || tw.cprops.length) this.active.push(tw);
         return;
       }
       const e = it.ev, a = Math.min(it.a, it.b), b = Math.max(it.a, it.b), cnt = b - a + 1;
@@ -622,7 +626,7 @@
   function camAt(t) { return camEval(L, t, lastLE(L.cams, t, (c) => c.t)); }
 
   /* ---------- 그리기 ---------- */
-  let shakeMul = 1, glitchMul = 1;
+  let shakeMul = 1, glitchMul = 1, objMul = 1;
   const GL_KINDS = new Set(["glitch", "aberr", "noise", "vhs", "pixel", "barsH", "barsV", "wave"]);
   let rs = 1, emaMs = 8, rsCool = 0; // 렌더 해상도 배율(자동 조절)
   function resize() {
@@ -807,7 +811,8 @@
   }
   // 색 곱하기(틴트) 캐시
   const tintCache = new Map();
-  function tinted(img, key, c) {
+  function tinted(img, key, c0) {
+    const c = { r: (c0.r >> 3) << 3, g: (c0.g >> 3) << 3, b: (c0.b >> 3) << 3 }; // 색을 8단계로 묶어 캐시가 무한히 늘지 않게
     const k = key + "|" + (c.r | 0) + "," + (c.g | 0) + "," + (c.b | 0);
     let t = tintCache.get(k);
     if (t) return t;
@@ -828,12 +833,17 @@
     if (layerA.width !== cv.width || layerA.height !== cv.height) { layerA.width = layerB.width = cv.width; layerA.height = layerB.height = cv.height; }
     return [layerA, layerB];
   }
+  const CAM_FIX = VIEW_TILES / 10; // 보이는 세로 타일 수 : 원본 10
   function decoPlace(di, cam) {
     const d = L.decos[di], rel = eng.drel[di];
-    const k = d.lockScale ? cam.zoom / 100 : 1;
+    // 화면 고정(카메라 기준) 요소는 원본 게임의 화면 구성(줌 100 에서 세로 10칸)에 맞춰 보정한다.
+    // 타일 쪽은 보기 좋게 세로 7칸 기준으로 그리므로 그 비율(CAM_FIX)만큼 줄여서 같은 화면 위치·크기가 되게 함.
+    const camRel = rel === "Camera" || rel === "CameraAspect";
+    const k = d.lockScale ? (cam.zoom / 100) * (camRel ? CAM_FIX : 1) : 1;
     let bx, by;
-    if (rel === "Camera" || rel === "CameraAspect") {
-      const px = (d.pos[0] + eng.dpx[di]) * k, py = (d.pos[1] + eng.dpy[di]) * k, R = cam.rot * D2R, cs = Math.cos(R), sn = Math.sin(R);
+    if (camRel) {
+      const kp = d.lockScale ? k : CAM_FIX; // 위치 배율
+      const px = (d.pos[0] + eng.dpx[di]) * kp, py = (d.pos[1] + eng.dpy[di]) * kp, R = cam.rot * D2R, cs = Math.cos(R), sn = Math.sin(R);
       bx = cam.x + px * cs - py * sn; by = cam.y + px * sn + py * cs;
     } else {
       if (rel === "Global") { bx = d.pos[0]; by = d.pos[1]; } else { bx = L.X[d.floor] + d.pos[0]; by = L.Y[d.floor] + d.pos[1]; }
@@ -848,12 +858,12 @@
     const d = L.decos[di];
     if (!eng.dvis[di]) return;
     const op = eng.dop[di];
-    const alpha = (d.obj === "planet" ? eng.dpcol[di].a * op : op) * (d.obj || d.text ? 1 : d.color.a);
+    const alpha = (d.obj === "planet" ? eng.dpcol[di].a * op : op) * (d.obj || d.text ? 1 : eng.dtint[di].a);
     if (alpha <= 0.003) return;
     const [bx, by, k] = decoPlace(di, cam);
     if (d.obj) { if (Math.abs(bx - cam.x) > vis + 3 || Math.abs(by - cam.y) > vis + 3) return; }
     else if (d.img && !d.text) { // 화면 밖 이미지 건너뛰기
-      const im0 = assetImg(d.img);
+      const im0 = assetImg(eng.dimg[di]);
       if (im0) { const hd = 0.6 * Math.hypot(im0.width, im0.height) / 100 * Math.max(Math.abs(eng.dsx[di]), Math.abs(eng.dsy[di])) * k + 1 + Math.hypot(eng.dpvx[di], eng.dpvy[di]) * k; if (hd + vis < Math.hypot(bx - cam.x, by - cam.y)) return; }
     }
     ctx.save(); ctx.globalAlpha = clamp(alpha, 0, 1);
@@ -864,7 +874,7 @@
     ctx.translate(pvx * k, pvy * k);
     const r = d.rot + eng.drot[di]; if (r) ctx.rotate(r * D2R);
     ctx.translate(-pvx * k, -pvy * k);
-    const sx = eng.dsx[di] * k, sy = eng.dsy[di] * k;
+    const sx = eng.dsx[di] * k * objMul, sy = eng.dsy[di] * k * objMul;
     if (d.obj === "floor") {
       ctx.scale(sx, sy); ctx.lineJoin = "miter"; ctx.lineCap = "butt";
       const h = 0.465, a2 = d.angle * D2R;
@@ -878,10 +888,10 @@
       ctx.scale(sx * kk, -sy * kk); ctx.font = "100px 'Noto Sans KR', 'Times New Roman', serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = css(d.color);
       ctx.fillText(String(eng.dtext[di]).replace(/<\/?(color|size|b|i|material|quad)[^>]*>/gi, ""), 0, 0);
     } else {
-      let img = assetImg(d.img);
+      let img = assetImg(eng.dimg[di]);
       if (img) {
         const w = img.width / 100, h = img.height / 100;
-        const c = d.color; if (c.r < 250 || c.g < 250 || c.b < 250) img = tinted(img, d.img, c);
+        const c = eng.dtint[di]; if (c.r < 250 || c.g < 250 || c.b < 250) img = tinted(img, eng.dimg[di], c);
         ctx.scale(sx, -sy); ctx.drawImage(img, -w / 2, -h / 2, w, h);
       }
     }
@@ -1186,7 +1196,7 @@
       const al = 1 - Math.exp(-dtS * 45);
       if (!shx && !shy && Math.abs(shPx) + Math.abs(shPy) < 1e-4) { shPx = shPy = 0; } else { shPx += (shx - shPx) * al; shPy += (shy - shPy) * al; shx = shPx; shy = shPy; }
     }
-    const ppt = ((H / 7) * 100 * viewScale) / Math.max(5, cam.zoom);
+    const ppt = ((H / VIEW_TILES) * 100 * viewScale) / Math.max(5, cam.zoom);
     drawBgImage(bgs, cam, W, H, ppt);
     ctx.translate(W / 2, H / 2);
     ctx.rotate(cam.rot * D2R);
@@ -1268,7 +1278,7 @@
 
   /* ---------- 재생 제어 ---------- */
   const el = {
-    shk: $("#c-shk"), gl: $("#c-gl"), play: $("#c-play"), seek: $("#c-seek"), time: $("#c-time"), rate: $("#c-rate"), hit: $("#c-hit"), vol: $("#c-vol"), off: $("#c-off"),
+    shk: $("#c-shk"), obj: $("#c-obj"), gl: $("#c-gl"), play: $("#c-play"), seek: $("#c-seek"), time: $("#c-time"), rate: $("#c-rate"), hit: $("#c-hit"), vol: $("#c-vol"), off: $("#c-off"),
     fs: $("#c-fs"), zoom: $("#c-zoom"), empty: $("#empty"), info: $("#info"), infoBody: $("#info-body"), infoBtn: $("#c-info"), title: $("#hud-title"), msg: $("#pmsg"),
   };
   const fmt = (s) => { const neg = s < 0; s = Math.abs(s); const m = Math.floor(s / 60), r = s - m * 60; return (neg ? "-" : "") + m + ":" + r.toFixed(2).padStart(5, "0"); };
@@ -1330,7 +1340,7 @@
     el.seek.min = -L.pre; el.seek.max = L.end; el.seek.step = 0.01;
     T = -L.pre; eng.seek(T); lastIdx = 0; playing = false; el.play.textContent = "재생";
     el.empty.classList.add("hidden");
-    ["c-shk", "c-gl", "c-zoom", "c-play", "c-seek", "c-rate", "c-hit", "c-vol", "c-off", "c-info", "c-fs"].forEach((id) => ($("#" + id).disabled = false));
+    ["c-shk", "c-gl", "c-obj", "c-zoom", "c-play", "c-seek", "c-rate", "c-hit", "c-vol", "c-off", "c-info", "c-fs"].forEach((id) => ($("#" + id).disabled = false));
     const title = [L.S.artist, L.S.song].filter(Boolean).join(" - ").replace(/<\/?(color|size|b|i|material|quad)[^>]*>/gi, "") || name;
     el.title.textContent = title; el.title.style.display = L.defText.length ? "none" : ""; document.title = title + " · 맵 테스트";
     infoArgs = [L, obj, name]; renderInfo(L, obj, name);
@@ -1415,7 +1425,9 @@
     if (imgs.length) say(`이미지 ${imgs.length}개를 불러왔습니다.`);
     if (audios.length) loadAudio(audios.sort((a, b) => b.size - a.size)[0]);
     if (maps.length) {
-      const pick = maps.find((f) => /main\.adofai$/i.test(f.name)) || maps[0];
+      // 여러 개면: main > level > (backup/test/old 등 제외) 가장 큰 파일 순으로 고른다
+      const bad = /backup|test|\bold\b|\.bak|copy|임시/i, good = maps.filter((f) => !bad.test(f.name));
+      const pick = maps.find((f) => /^main\.adofai$/i.test(f.name)) || maps.find((f) => /^level\.adofai$/i.test(f.name)) || [...(good.length ? good : maps)].sort((x, y) => y.size - x.size)[0];
       if (pick.size > 60 * 1024 * 1024) { say("파일이 너무 큽니다 (60MB 이하).", true); return; }
       pick.text().then((t) => { loadMap(t, pick.name); if (imgs.length) say(`불러왔습니다 · 타일 ${L ? L.n.toLocaleString() : 0}개 · 이미지 ${imgs.length}개` + (maps.length > 1 ? ` · .adofai ${maps.length}개 중 ${pick.name} 선택` : "")); });
     } else if (infoArgs) renderInfo(...infoArgs);
@@ -1474,7 +1486,9 @@
     const sv = Number(lsGet("adofaiPlayer:shk:" + mapKey)), gv = Number(lsGet("adofaiPlayer:gl:" + mapKey));
     el.shk.value = Number.isFinite(sv) && lsGet("adofaiPlayer:shk:" + mapKey) !== null ? sv : 100; el.gl.value = Number.isFinite(gv) && lsGet("adofaiPlayer:gl:" + mapKey) !== null ? gv : 100;
     shakeMul = Number(el.shk.value) / 100; glitchMul = Number(el.gl.value) / 100;
+    const ov = lsGet("adofaiPlayer:obj:" + mapKey); el.obj.value = ov !== null && Number.isFinite(Number(ov)) ? Number(ov) : 100; objMul = Number(el.obj.value) / 100;
   }
+  el.obj.addEventListener("input", () => { objMul = Number(el.obj.value) / 100; lsSet("adofaiPlayer:obj:" + mapKey, el.obj.value); });
   el.shk.addEventListener("input", () => { shakeMul = Number(el.shk.value) / 100; lsSet("adofaiPlayer:shk:" + mapKey, el.shk.value); });
   el.gl.addEventListener("input", () => { glitchMul = Number(el.gl.value) / 100; lsSet("adofaiPlayer:gl:" + mapKey, el.gl.value); });
   el.zoom.addEventListener("input", () => { viewScale = Number(el.zoom.value) / 100; });
